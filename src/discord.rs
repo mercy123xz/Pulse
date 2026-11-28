@@ -290,6 +290,8 @@ fn clip(s: &str) -> String {
 
 /// Where the status's "Get Pulse" button goes.
 const GET_PULSE: &str = "https://listen2pulse.github.io/";
+/// Where its "Join Discord" button goes.
+const JOIN_DISCORD: &str = "https://discord.gg/yMy3PSyhGM";
 
 fn activity(s: &Song) -> Value {
     let mut a = json!({
@@ -304,7 +306,7 @@ fn activity(s: &Song) -> Value {
         },
         // Friends who see what you're listening to can get Pulse too. (Discord shows
         // buttons to everyone else, not on your own profile.)
-        "buttons": [{ "label": "Get Pulse", "url": GET_PULSE }],
+        "buttons": [{ "label": "Get Pulse", "url": GET_PULSE }, { "label": "Join Discord", "url": JOIN_DISCORD }],
     });
     if let Some((start, end)) = s.times {
         a["timestamps"] = json!({ "start": start, "end": end });
@@ -399,5 +401,7 @@ mod tests {
         assert!(a.get("timestamps").is_none());
         assert_eq!(a["buttons"][0]["label"], "Get Pulse");
         assert_eq!(a["buttons"][0]["url"], GET_PULSE);
+        assert_eq!(a["buttons"][1]["label"], "Join Discord");
+        assert_eq!(a["buttons"][1]["url"], JOIN_DISCORD);
     }
 }
