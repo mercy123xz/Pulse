@@ -200,6 +200,16 @@ object Account {
         return at > 0 && !t.contains(' ') && t.indexOf('@', at + 1) < 0 && t.substring(at + 1).split('.').let { p -> p.size >= 2 && p.all { it.isNotEmpty() } }
     }
 
+    private val fixes = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * The video a song fix names for `id` ("dz:<Deezer id>"), for songs that keep finding the
+     * wrong one. Asked once per song per run; "" means no fix (or the server couldn't be reached).
+     */
+    fun fixVideo(id: String): String? = fixes.getOrPut(id) {
+        runCatching { call("GET", "/fixes?ids=$id").optJSONObject("fixes")?.optJSONObject(id)?.optString("video") }.getOrNull().orEmpty()
+    }.ifEmpty { null }
+
     /** Every address Pulse's site has lived at, so old shared links still open. */
     private val LINK_HOSTS = listOf("listen2pulse.pages.dev", "listen2pulse.run.place", "pulse-player-a4c.pages.dev", "listen2pulse.github.io", "mercy123xz.github.io", "pulse.is-a.software")
 

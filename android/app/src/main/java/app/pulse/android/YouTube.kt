@@ -15,7 +15,6 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 /**
  * Finds a song on YouTube and gets a link to its audio, like the desktop app does with
@@ -96,17 +95,44 @@ object YouTube {
     }
 
     private fun lookUp(song: Song): String {
-        val video = song.video ?: picked[song.id] ?: find(song).also {
-            picked[song.id] = it
-            saveMatches()
+        // A song fix (from the accounts server) or an imported video is named on purpose: not second-guessed.
+        val fixed = if (song.onDeezer) Account.fixVideo("dz:" + song.id) else null
+        val trusted = song.video ?: fixed
+        (trusted ?: picked[song.id])?.let { saved ->
+            runCatching { return keep(song, audioOf(saved, if (trusted != null) null else song)) }
+            // Gone, or a saved match that turned out to be another song: search again.
+            if (trusted == null) forget(song.id)
         }
-        val info = StreamInfo.getInfo(ServiceList.YouTube, video)
-        val best = info.audioStreams
+        var error: Exception? = null
+        // If the best video won't play (removed, age-gated, region-locked), try the next ones.
+        for (video in find(song).take(3)) {
+            try {
+                val url = audioOf(video, song)
+                picked[song.id] = video
+                saveMatches()
+                return keep(song, url)
+            } catch (e: Exception) {
+                if (error == null) error = e
+            }
+        }
+        throw (error as? IOException) ?: IOException("Couldn't play “${song.title}” from YouTube.", error)
+    }
+
+    private fun keep(song: Song, url: String): String {
+        links[song.id] = url to System.currentTimeMillis()
+        return url
+    }
+
+    /** The best audio link of a video; with `check`, a video whose title is another song is refused. */
+    private fun audioOf(video: String, check: Song?): String {
+        val info = StreamInfo.getInfo(ServiceList.YouTube, if (video.startsWith("http")) video else "https://www.youtube.com/watch?v=$video")
+        if (check != null && (!Match.titleMatches(check.title, info.name) || Match.unwanted(check.title, info.name))) {
+            throw IOException("That video isn't this song.")
+        }
+        return info.audioStreams
             .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
-            .maxByOrNull { it.averageBitrate }
+            .maxByOrNull { it.averageBitrate }?.content
             ?: throw IOException("YouTube has no audio for this song right now.")
-        links[song.id] = best.content to System.currentTimeMillis()
-        return best.content
     }
 
     /** Looks songs up in the background, so they start at once when their turn comes. */
@@ -123,50 +149,23 @@ object YouTube {
         if (picked.remove(songId) != null) saveMatches()
     }
 
-    private fun find(song: Song): String {
+    /** The videos that match the song, best first: YouTube Music's songs and ordinary videos, searched at once. */
+    private fun find(song: Song): List<String> {
         val yt = ServiceList.YouTube
-        val query = "${song.artist} ${song.title}"
-        // Both searches at once; YouTube Music's songs are preferred when they match.
+        val query = "${song.artist} - ${Deezer.coreTitle(song.title)}"
         val searches = listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS, YoutubeSearchQueryHandlerFactory.VIDEOS).map { kind ->
             CompletableFuture.supplyAsync({
                 runCatching {
                     SearchInfo.getInfo(yt, yt.searchQHFactory.fromQuery(query, listOf(kind), "")).relatedItems.filterIsInstance<StreamInfoItem>()
+                        .take(10).map { Match.Result(it.url, it.name, it.uploaderName.orEmpty(), it.duration.toInt(), albumAudio = kind == YoutubeSearchQueryHandlerFactory.MUSIC_SONGS) }
                 }.getOrDefault(emptyList())
             }, searchPool)
         }
-        for (search in searches) {
-            val found = runCatching { search.get() }.getOrDefault(emptyList())
-            val best = found.take(10).maxByOrNull { score(song, it) }
-            if (best != null && score(song, best) > 0) return best.url
-        }
-        throw IOException("Couldn't find “${song.title}” on YouTube.")
+        val ranked = Match.rank(song, searches.flatMap { runCatching { it.get() }.getOrDefault(emptyList()) })
+        if (ranked.isEmpty()) throw IOException("Couldn't find “${song.title}” on YouTube.")
+        return ranked.map { it.url }
     }
 
     /** Searches have their own threads, so a lookup waiting on them never blocks another's. */
     private val searchPool = Executors.newCachedThreadPool()
-
-    private fun simple(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
-
-    /** Higher is better: the right title, the right artist, the right length, the original. */
-    private fun score(song: Song, item: StreamInfoItem): Int {
-        val name = simple(item.name)
-        val title = simple(song.title.substringBefore(" (").substringBefore(" - "))
-        val artist = simple(song.artist)
-        var s = 1
-        if (title.isNotEmpty() && name.contains(title)) s += 3
-        if (artist.isNotEmpty() && (name.contains(artist) || simple(item.uploaderName ?: "").contains(artist))) s += 2
-        if (song.duration > 0 && item.duration > 0) {
-            val diff = abs(item.duration - song.duration)
-            s += when {
-                diff <= 3 -> 3
-                diff <= 10 -> 1
-                diff > 30 -> -3
-                else -> 0
-            }
-        }
-        for (word in listOf("live", "cover", "remix", "sped up", "slowed", "karaoke", "instrumental")) {
-            if (name.contains(word) && !simple(song.title).contains(word)) s -= 2
-        }
-        return s
-    }
 }
