@@ -12,7 +12,7 @@ import org.json.JSONObject
 import java.io.IOException
 
 /** Someone's account, as others see it. */
-data class Person(val username: String, val bio: String = "")
+data class Person(val username: String, val bio: String = "", val avatar: String? = null)
 
 /** A public playlist in a list (a profile's, or yours). */
 data class Listed(val id: String, val name: String, val count: Int, val cover: String?)
@@ -35,6 +35,9 @@ object Account {
         private set
     var email by mutableStateOf("")
         private set
+    /** Your profile picture's address (set on Pulse for Windows), or null. */
+    var avatar by mutableStateOf<String?>(null)
+        private set
     private var token: String? = null
 
     fun load(context: Context) {
@@ -42,14 +45,16 @@ object Account {
         token = prefs.getString("token", null)
         username = prefs.getString("username", null)?.takeIf { token != null }
         email = prefs.getString("email", "") ?: ""
+        avatar = prefs.getString("avatar", null)
     }
 
     private fun keep(t: String?, user: String?, mail: String) {
         token = t
         email = mail
-        prefs.edit().putString("token", t).putString("username", user).putString("email", mail).apply()
+        prefs.edit().putString("token", t).putString("username", user).putString("email", mail).remove("avatar").apply()
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             username = user
+            avatar = null
             if (user != null) Sync.signedIn() else Sync.signedOut()
         }
     }
@@ -83,6 +88,7 @@ object Account {
         val t = v.optString("token").ifEmpty { throw IOException("No sign-in key came back.") }
         val user = v.optJSONObject("user")
         keep(t, user?.optString("username").orEmpty(), user?.optString("email").orEmpty())
+        runCatching { me() } // the profile picture, right away
     }
 
     /** `birthdate`: "YYYY-MM-DD". The server only checks it (13 or older) and never stores it. */
@@ -112,7 +118,10 @@ object Account {
     /** Your bio and your public playlists. */
     fun me(): Pair<Person, List<Listed>> {
         val v = call("GET", "/me", signedIn = true)
-        return person(v.optJSONObject("user")) to listed(v.optJSONArray("playlists"))
+        val me = person(v.optJSONObject("user"))
+        prefs.edit().putString("avatar", me.avatar).apply()
+        android.os.Handler(android.os.Looper.getMainLooper()).post { avatar = me.avatar }
+        return me to listed(v.optJSONArray("playlists"))
     }
 
     fun profile(name: String): Pair<Person, List<Listed>> {
@@ -149,7 +158,7 @@ object Account {
         call("DELETE", "/playlists/$id", signedIn = true)
     }
 
-    private fun person(o: JSONObject?) = Person(o?.optString("username").orEmpty(), o?.optString("bio").orEmpty())
+    private fun person(o: JSONObject?) = Person(o?.optString("username").orEmpty(), o?.optString("bio").orEmpty(), o?.optString("avatar")?.takeIf { it.startsWith("https://") })
 
     private fun listed(a: JSONArray?) = (0 until (a?.length() ?: 0)).map {
         val o = a!!.getJSONObject(it)

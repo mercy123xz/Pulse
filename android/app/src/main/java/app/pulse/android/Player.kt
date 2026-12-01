@@ -115,7 +115,7 @@ fun FullPlayer() {
     val p = app.player
     val song = p.song
     var lyrics by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().background(P.bg)) {
+    Column(Modifier.fillMaxSize().background(P.bg).blockTouches()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(Ic.DOWN, "Close the player") { app.playerOpen = false }
             Text("Now playing", color = P.muted, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
@@ -215,7 +215,7 @@ private fun SeekBar(p: PlayerState, app: App) {
 fun QueuePage() {
     val app = LocalApp.current
     val q = app.player.queue
-    Column(Modifier.fillMaxSize().background(P.bg)) {
+    Column(Modifier.fillMaxSize().background(P.bg).blockTouches()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(Ic.DOWN, "Close the queue") { app.queueOpen = false }
             Text("Queue", color = P.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))

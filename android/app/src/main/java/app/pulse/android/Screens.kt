@@ -88,79 +88,81 @@ fun HomePage() {
     val top = Library.topArtists()
     var tries by remember { mutableStateOf(0) }
     val chart by load(tries) { Deezer.topSongs(10) }
-    LazyColumn(Modifier.fillMaxSize()) {
-        item {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                PulseLogo(40.dp)
+    // The search box, account and settings stay at the top while the page scrolls.
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().background(P.bg).padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            PulseLogo(40.dp)
+            Spacer(Modifier.width(10.dp))
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(P.raised)
+                    .clickable(role = Role.Button, onClickLabel = "Search") { app.go(Screen.Search) }
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Ic.SEARCH, P.muted, 20.dp)
                 Spacer(Modifier.width(10.dp))
-                Row(
-                    Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp)).background(P.raised)
-                        .clickable(role = Role.Button, onClickLabel = "Search") { app.go(Screen.Search) }
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Ic.SEARCH, P.muted, 20.dp)
-                    Spacer(Modifier.width(10.dp))
-                    Text("Search songs, artists…", color = P.muted, fontSize = 15.sp)
-                }
-                val me = Account.username
-                if (me != null) {
-                    Box(
-                        Modifier.padding(start = 6.dp).size(40.dp).clip(CircleShape).background(P.accent)
-                            .clickable(role = Role.Button, onClickLabel = "Your account") { app.go(Screen.AccountPage) }
-                            .semantics { contentDescription = "Your account, @$me" },
-                        contentAlignment = Alignment.Center,
-                    ) { Text(me.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp) }
-                } else {
-                    IconButton(Ic.PERSON, "Sign in") { app.go(Screen.AccountPage) }
-                }
-                IconButton(Ic.SETTINGS, "Settings") { app.go(Screen.Settings) }
+                Text("Search songs, artists…", color = P.muted, fontSize = 15.sp)
             }
-            Title(greeting(), Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp))
+            val me = Account.username
+            if (me != null) {
+                Box(
+                    Modifier.padding(start = 6.dp).clip(CircleShape)
+                        .clickable(role = Role.Button, onClickLabel = "Your account") { app.go(Screen.AccountPage) }
+                        .semantics { contentDescription = "Your account, @$me" },
+                ) { Avatar(me, Account.avatar, 40.dp) }
+            } else {
+                IconButton(Ic.PERSON, "Sign in") { app.go(Screen.AccountPage) }
+            }
+            IconButton(Ic.SETTINGS, "Settings") { app.go(Screen.Settings) }
         }
-
-        // Recently played, as tiles two by two (Liked Songs first if you have any).
-        val tiles = buildList {
-            if (Library.liked.isNotEmpty() && Library.recent.none { it.kind == Place.LIKED }) {
-                add(Place(Place.LIKED, "", "Liked Songs", "", null))
-            }
-            addAll(Library.recent)
-        }.take(6)
-        if (tiles.isNotEmpty()) {
-            item { Section("Recently played") }
-            items(tiles.chunked(2)) { pair ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (p in pair) Tile(p, Modifier.weight(1f))
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
-                }
-            }
-        }
-
-        // Your Orbits: a mix around each artist you play most.
-        if (top.isNotEmpty()) {
+        LazyColumn(Modifier.weight(1f)) {
             item {
-                Section("Your Orbits")
-                LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(top.take(6), key = { it.id }) { a ->
-                        Card("${a.name} Orbit", "Their songs and more like them", a.picture, badge = "Orbit") {
-                            app.go(Screen.OrbitPage(a.id, a.name, a.picture))
-                        }
+                Title(greeting(), Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp))
+            }
+
+            // Recently played, as tiles two by two (Liked Songs first if you have any).
+            val tiles = buildList {
+                if (Library.liked.isNotEmpty() && Library.recent.none { it.kind == Place.LIKED }) {
+                    add(Place(Place.LIKED, "", "Liked Songs", "", null))
+                }
+                addAll(Library.recent)
+            }.take(6)
+            if (tiles.isNotEmpty()) {
+                item { Section("Recently played") }
+                items(tiles.chunked(2)) { pair ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (p in pair) Tile(p, Modifier.weight(1f))
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
             }
-            item { ArtistsLike(top.first()) }
-        } else {
-            item { PopularArtists() }
-        }
 
-        item { ForYou() }
-
-        item {
-            Section("Top songs right now", "See all") { app.go(Screen.TopSongs) }
-            Loading(chart, { tries++ }) { songs ->
-                Column { songs.take(5).forEachIndexed { i, s -> SongRow(s, number = i + 1) { app.play(songs, i) } } }
+            // Your Orbits: a mix around each artist you play most.
+            if (top.isNotEmpty()) {
+                item {
+                    Section("Your Orbits")
+                    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(top.take(6), key = { it.id }) { a ->
+                            Card("${a.name} Orbit", "Their songs and more like them", a.picture, badge = "Orbit") {
+                                app.go(Screen.OrbitPage(a.id, a.name, a.picture))
+                            }
+                        }
+                    }
+                }
+                item { ArtistsLike(top.first()) }
+            } else {
+                item { PopularArtists() }
             }
-            Spacer(Modifier.height(24.dp))
+
+            item { ForYou() }
+
+            item {
+                Section("Top songs right now", "See all") { app.go(Screen.TopSongs) }
+                Loading(chart, { tries++ }) { songs ->
+                    Column { songs.take(5).forEachIndexed { i, s -> SongRow(s, number = i + 1) { app.play(songs, i) } } }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
         }
     }
 }

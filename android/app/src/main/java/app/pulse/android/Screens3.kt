@@ -208,9 +208,7 @@ private fun SignedIn(name: String) {
     LazyColumn {
         item {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(64.dp).clip(CircleShape).background(P.accent), contentAlignment = Alignment.Center) {
-                    Text(name.take(1).uppercase(), color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                }
+                Avatar(name, Account.avatar, 64.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text("@$name", color = P.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
@@ -264,9 +262,7 @@ fun ProfileScreen(s: Screen.ProfilePage) {
             LazyColumn {
                 item {
                     Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.size(96.dp).clip(CircleShape).background(P.accent), contentAlignment = Alignment.Center) {
-                            Text(person.username.take(1).uppercase(), color = Color.White, fontSize = 40.sp, fontWeight = FontWeight.Bold)
-                        }
+                        Avatar(person.username, person.avatar, 96.dp)
                         Spacer(Modifier.height(10.dp))
                         Text("@${person.username}", color = P.text, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
                         if (person.bio.isNotEmpty()) Text(person.bio, color = P.muted, fontSize = 15.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))

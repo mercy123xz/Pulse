@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -165,6 +166,18 @@ fun PlayButtons(songs: List<Song>) {
 fun Cover(url: String?, modifier: Modifier, shape: Shape = RoundedCornerShape(8.dp), placeholder: String = Ic.NOTE) {
     Box(modifier.clip(shape).background(P.raised), contentAlignment = Alignment.Center) {
         Icon(placeholder, P.faint, 22.dp)
+        if (url != null) AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+    }
+}
+
+/** For pages drawn over others (player, queue): touches stop here instead of reaching the page underneath. */
+fun Modifier.blockTouches() = pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+
+/** Someone's profile picture, or their first letter on the accent color. */
+@Composable
+fun Avatar(name: String, url: String?, size: Dp) {
+    Box(Modifier.size(size).clip(CircleShape).background(P.accent), contentAlignment = Alignment.Center) {
+        Text(name.take(1).uppercase(), color = Color.White, fontSize = (size.value * 0.42f).sp, fontWeight = FontWeight.Bold)
         if (url != null) AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
     }
 }
