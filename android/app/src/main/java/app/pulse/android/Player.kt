@@ -1,5 +1,9 @@
 package app.pulse.android
 
+import androidx.compose.ui.geometry.Offset
+
+import androidx.compose.ui.draw.drawBehind
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,8 +53,9 @@ import androidx.media3.common.Player
 fun BottomBar() {
     val app = LocalApp.current
     val root = app.stack.first()
+    val divider = P.divider
     Row(
-        Modifier.fillMaxWidth().background(P.surface).padding(horizontal = 8.dp, vertical = 4.dp),
+        Modifier.fillMaxWidth().background(P.bg).drawBehind { drawLine(divider, Offset.Zero, Offset(size.width, 0f), 1f) }.padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceAround,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -82,7 +87,7 @@ fun MiniPlayer() {
     val app = LocalApp.current
     val p = app.player
     val song = p.song ?: return
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(12.dp)).background(P.player)) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).clip(RoundedCornerShape(16.dp)).background(P.player)) {
         Row(
             Modifier.fillMaxWidth().clickable(onClickLabel = "Open the player", role = Role.Button) { app.playerOpen = true }
                 .padding(start = 8.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
@@ -135,9 +140,9 @@ fun FullPlayer() {
             Spacer(Modifier.height(24.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(song.title, color = P.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(song.title, color = P.text, fontSize = 22.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
-                        song.artist, color = P.accentText, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        song.artist, color = P.muted, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.clip(RoundedCornerShape(6.dp))
                             .clickable(enabled = song.artistId.isNotEmpty(), role = Role.Button) { app.go(Screen.ArtistPage(song.artistId, song.artist)) }
                             .padding(vertical = 4.dp),

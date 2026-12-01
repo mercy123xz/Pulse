@@ -102,7 +102,7 @@ fun Message(text: String, action: String? = null, onAction: () -> Unit = {}) {
 @Composable
 fun Title(text: String, modifier: Modifier = Modifier) {
     Text(
-        text, color = P.text, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold,
+        text, color = P.text, fontSize = 26.sp, fontWeight = FontWeight.Bold,
         modifier = modifier.semantics { heading() },
     )
 }
@@ -305,7 +305,7 @@ fun PageHeader(title: String, subtitle: String, picture: String?, round: Boolean
         Cover(picture, Modifier.size(200.dp), if (round) CircleShape else RoundedCornerShape(12.dp), placeholder)
         Spacer(Modifier.height(14.dp))
         Text(
-            title, color = P.text, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, textAlign = TextAlign.Center,
+            title, color = P.text, fontSize = 24.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 24.dp).semantics { heading() },
         )
         if (subtitle.isNotEmpty()) Text(subtitle, color = P.muted, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp))

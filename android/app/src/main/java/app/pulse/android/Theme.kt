@@ -1,5 +1,9 @@
 package app.pulse.android
 
+import androidx.compose.ui.text.font.FontWeight
+
+import androidx.compose.material.Typography
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
@@ -60,18 +64,19 @@ fun palette(dark: Boolean, accent: Int): Palette {
     return if (dark) {
         Palette(
             dark = true,
-            bg = Color(0xFF0B0B0E), surface = Color(0xFF16161B), raised = Color(0xFF1D1D24),
-            text = Color(0xFFEDEDF1), muted = Color(0xFFA3A3B0), faint = Color(0xFF6E6E7A), divider = Color(0xFF2C2C36),
+            // Neutral near-black: the color comes from the covers, the accent only marks the main action and what's on.
+            bg = Color(0xFF0A0A0A), surface = Color(0xFF141414), raised = Color(0xFF1E1E1E),
+            text = Color(0xFFEDEDED), muted = Color(0xFF9A9A9A), faint = Color(0xFF6B6B6B), divider = Color(0xFF262626),
             accent = a, accentSoft = s, accentText = s,
-            player = lerp(Color(0xFF16161B), a, 0.28f),
+            player = Color(0xFF1A1A1A),
         )
     } else {
         Palette(
             dark = false,
-            bg = Color(0xFFF7F6FB), surface = Color.White, raised = Color(0xFFEDEBF4),
-            text = Color(0xFF1B1A20), muted = Color(0xFF5E5C6B), faint = Color(0xFF8C8A98), divider = Color(0xFFDEDCE8),
+            bg = Color(0xFFF6F5F2), surface = Color.White, raised = Color(0xFFECEBE7),
+            text = Color(0xFF141414), muted = Color(0xFF5F5F5F), faint = Color(0xFF8A8A8A), divider = Color(0xFFDDDCD8),
             accent = a, accentSoft = s, accentText = a,
-            player = lerp(Color.White, s, 0.30f),
+            player = Color.White,
         )
     }
 }
@@ -81,6 +86,14 @@ private fun lerp(a: Color, b: Color, t: Float) = Color(
     green = a.green + (b.green - a.green) * t,
     blue = a.blue + (b.blue - a.blue) * t,
     alpha = 1f,
+)
+
+/** Geist, the same typeface as Pulse for Windows and the website (SIL Open Font License, in assets/). */
+private val Geist = androidx.compose.ui.text.font.FontFamily(
+    androidx.compose.ui.text.font.Font(R.font.geist_regular, FontWeight.Normal),
+    androidx.compose.ui.text.font.Font(R.font.geist_medium, FontWeight.Medium),
+    androidx.compose.ui.text.font.Font(R.font.geist_semibold, FontWeight.SemiBold),
+    androidx.compose.ui.text.font.Font(R.font.geist_bold, FontWeight.Bold),
 )
 
 @Composable
@@ -99,7 +112,7 @@ fun PulseTheme(content: @Composable () -> Unit) {
     val density = LocalDensity.current
     val scaled = if (Library.largeText) Density(density.density, density.fontScale * 1.25f) else density
     CompositionLocalProvider(LocalPalette provides p, LocalDensity provides scaled) {
-        MaterialTheme(colors = colors, content = content)
+        MaterialTheme(colors = colors, typography = Typography(defaultFontFamily = Geist), content = content)
     }
 }
 

@@ -211,7 +211,7 @@ private fun SignedIn(name: String) {
                 Avatar(name, Account.avatar, 64.dp)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("@$name", color = P.text, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("@$name", color = P.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     if (Account.email.isNotEmpty()) Text(Account.email, color = P.muted, fontSize = 14.sp)
                 }
             }
@@ -264,7 +264,7 @@ fun ProfileScreen(s: Screen.ProfilePage) {
                     Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Avatar(person.username, person.avatar, 96.dp)
                         Spacer(Modifier.height(10.dp))
-                        Text("@${person.username}", color = P.text, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("@${person.username}", color = P.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
                         if (person.bio.isNotEmpty()) Text(person.bio, color = P.muted, fontSize = 15.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
                     }
                     Section("Public playlists")
@@ -593,7 +593,7 @@ fun LyricsView(song: Song, modifier: Modifier = Modifier) {
                             Text(
                                 text.ifEmpty { "♪" },
                                 color = when { now -> P.text; i < line -> P.faint; else -> P.muted },
-                                fontSize = if (now) 26.sp else 22.sp, fontWeight = FontWeight.ExtraBold,
+                                fontSize = if (now) 26.sp else 22.sp, fontWeight = FontWeight.Bold,
                                 modifier = Modifier.fillMaxWidth().clickable(enabled = playingThis, role = Role.Button) { app.seek((at * 1000).toLong()) }.padding(horizontal = 20.dp, vertical = 8.dp),
                             )
                         }
