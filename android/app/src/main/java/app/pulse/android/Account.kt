@@ -48,7 +48,10 @@ object Account {
         token = t
         email = mail
         prefs.edit().putString("token", t).putString("username", user).putString("email", mail).apply()
-        android.os.Handler(android.os.Looper.getMainLooper()).post { username = user }
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            username = user
+            if (user != null) Sync.signedIn() else Sync.signedOut()
+        }
     }
 
     // ------------------------------------------------------------------ talking to the server
@@ -156,7 +159,7 @@ object Account {
     // ------------------------------------------------------------------ songs, as the desktop app writes them
 
     /** Deezer songs are "dz:<number>" on the desktop app; imported ones keep their own ids. */
-    private fun fromServer(o: JSONObject): Song? {
+    fun fromServer(o: JSONObject): Song? {
         val raw = o.optString("id").ifEmpty { return null }
         val artist = o.optJSONObject("artist")
         val album = o.optJSONObject("album")
@@ -170,14 +173,22 @@ object Account {
             artistId = artist?.optString("id").orEmpty(),
             albumId = album?.optString("id").orEmpty(),
             artistPicture = artist?.optString("picture")?.ifEmpty { null },
+            // An imported YouTube song's id is its video.
+            video = raw.removePrefix("imp:youtube:").takeIf { raw.startsWith("imp:youtube:") },
         )
     }
 
-    private fun toServer(songs: List<Song>) = JSONArray().also { a ->
+    fun serverId(s: Song) = if (s.onDeezer) "dz:${s.id}" else s.id
+
+    /** Sends this phone's library changes and gets the account's (see Sync). */
+    fun syncLibrary(since: Long, changes: JSONArray): JSONObject =
+        call("POST", "/me/library", JSONObject().put("since", since).put("changes", changes), signedIn = true)
+
+    fun toServer(songs: List<Song>) = JSONArray().also { a ->
         for (s in songs) {
             a.put(
                 JSONObject()
-                    .put("id", if (s.onDeezer) "dz:${s.id}" else s.id)
+                    .put("id", serverId(s))
                     .put("title", s.title)
                     .put("duration", s.duration)
                     .put("artist", JSONObject().put("id", s.artistId).put("name", s.artist).put("picture", s.artistPicture ?: JSONObject.NULL))

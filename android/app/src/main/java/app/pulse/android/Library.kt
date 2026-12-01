@@ -57,6 +57,8 @@ object Library {
     private var loaded = false
 
     val liked = mutableStateListOf<Song>()
+    /** When each liked song was liked (song id -> Unix seconds; missing for likes from before sync). */
+    private val likedAt = HashMap<String, Long>()
     val playlists = mutableStateListOf<Playlist>()
     val recent = mutableStateListOf<Place>()
     val played = mutableStateListOf<Played>()
@@ -83,6 +85,7 @@ object Library {
         val o = listOf(file, spare).firstNotNullOfOrNull { f -> runCatching { JSONObject(f.readText()) }.getOrNull() } ?: return
         fun songs(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { runCatching { Song.fromJson(a!!.getJSONObject(it)) }.getOrNull() }
         liked.addAll(songs(o.optJSONArray("liked")))
+        o.optJSONObject("likedAt")?.let { m -> for (k in m.keys()) likedAt[k] = m.optLong(k) }
         o.optJSONArray("playlists")?.let { a ->
             for (i in 0 until a.length()) {
                 val p = a.getJSONObject(i)
@@ -129,6 +132,7 @@ object Library {
         val o = JSONObject()
             .put("version", 1)
             .put("liked", arr(liked))
+            .put("likedAt", JSONObject(likedAt.toMap()))
             .put("playlists", JSONArray().also { a -> playlists.forEach { a.put(JSONObject().put("id", it.id).put("name", it.name).put("songs", arr(it.songs)).put("publicId", it.publicId ?: "")) } })
             .put("recent", JSONArray().also { a -> recent.forEach { a.put(JSONObject().put("kind", it.kind).put("id", it.id).put("title", it.title).put("subtitle", it.subtitle).put("image", it.image ?: "")) } })
             .put("played", JSONArray().also { a -> played.forEach { a.put(JSONObject().put("id", it.id).put("name", it.name).put("picture", it.picture ?: "").put("count", it.count).put("last", it.last)) } })
@@ -158,7 +162,11 @@ object Library {
 
     fun toggleLike(song: Song) {
         val i = liked.indexOfFirst { it.id == song.id }
-        if (i >= 0) liked.removeAt(i) else liked.add(0, song)
+        if (i >= 0) liked.removeAt(i) else {
+            liked.add(0, song)
+            likedAt[song.id] = System.currentTimeMillis() / 1000
+        }
+        Sync.touch(Sync.likeKey(song))
         save()
     }
 
@@ -169,6 +177,7 @@ object Library {
     fun newPlaylist(name: String, songs: List<Song>): Playlist {
         val p = Playlist(UUID.randomUUID().toString(), name.trim().ifEmpty { "My playlist" }, songs.distinctBy { it.id })
         playlists.add(0, p)
+        Sync.touch(Sync.listKey(p.id))
         save()
         return p
     }
@@ -179,6 +188,7 @@ object Library {
         val i = playlists.indexOfFirst { it.id == id }
         if (i >= 0) {
             playlists[i] = f(playlists[i])
+            Sync.touch(Sync.listKey(id))
             save()
         }
     }
@@ -215,6 +225,46 @@ object Library {
     fun deletePlaylist(id: String) {
         playlists.removeAll { it.id == id }
         recent.removeAll { it.kind == Place.PLAYLIST && it.id == id }
+        Sync.touch(Sync.listKey(id))
+        save()
+    }
+
+    // ------------------------------------------------------------------ syncing with your account (see Sync)
+
+    /** What a like or playlist is now, as the server keeps it; null if it's gone. */
+    fun syncValue(key: String): JSONObject? = if (key.startsWith("like:")) {
+        liked.firstOrNull { Sync.likeKey(it) == key }?.let { JSONObject().put("song", Account.toServer(listOf(it)).get(0)).put("added", likedAt[it.id] ?: 0) }
+    } else {
+        playlist(key.removePrefix("list:"))?.let { JSONObject().put("name", it.name).put("tracks", Account.toServer(it.songs)) }
+    }
+
+    /** A change from another device. Doesn't count as a change here (not sent back). */
+    fun applySynced(key: String, v: JSONObject?) {
+        if (key.startsWith("like:")) {
+            val i = liked.indexOfFirst { Sync.likeKey(it) == key }
+            val song = v?.optJSONObject("song")?.let { Account.fromServer(it) }
+            if (song == null) {
+                if (i >= 0) liked.removeAt(i)
+            } else if (i < 0) {
+                // In its place: newest likes first.
+                val added = v.optLong("added")
+                likedAt[song.id] = added
+                val at = liked.indexOfFirst { (likedAt[it.id] ?: 0) < added }
+                liked.add(if (at < 0) liked.size else at, song)
+            }
+        } else {
+            val id = key.removePrefix("list:")
+            val i = playlists.indexOfFirst { it.id == id }
+            if (v == null) {
+                if (i >= 0) playlists.removeAt(i)
+                recent.removeAll { it.kind == Place.PLAYLIST && it.id == id }
+            } else {
+                val a = v.optJSONArray("tracks")
+                val songs = (0 until (a?.length() ?: 0)).mapNotNull { Account.fromServer(a!!.getJSONObject(it)) }
+                val name = v.optString("name").ifEmpty { "My playlist" }
+                if (i >= 0) playlists[i] = playlists[i].copy(name = name, songs = songs) else playlists.add(Playlist(id, name, songs))
+            }
+        }
         save()
     }
 

@@ -144,7 +144,7 @@ private fun SignIn() {
             )
             Text(
                 when (mode) {
-                    "up" -> "An account lets you share playlists and have a profile. Everything else works without one."
+                    "up" -> "An account syncs your likes and playlists with Pulse on your PC, and lets you share playlists and have a profile. Everything else works without one."
                     "forgot" -> "Enter your username or email. We'll email you a 6-digit code. Check your spam folder too."
                     "reset" -> "Enter the code from the email and your new password."
                     else -> "The same account as on the Pulse app for Windows."

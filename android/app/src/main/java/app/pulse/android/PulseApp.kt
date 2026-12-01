@@ -12,6 +12,7 @@ class PulseApp : Application() {
         NewPipe.init(PulseDownloader(Net.client))
         Library.load(this)
         Account.load(this)
+        Sync.load(this)
         YouTube.start(this)
     }
 }

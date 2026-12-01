@@ -377,6 +377,36 @@ r = await call("GET", "/fixes"); ok(r.status === 200 && Object.keys(r.data.fixes
   s = await start(); env.DB.raw.prepare("UPDATE oauth SET created = created - 700").run(); r = await poll(s); ok(r.data.status === "expired", "10 minutes and it's over");
   globalThis.fetch = realFetch; delete env.DISCORD_CLIENT_ID; delete env.DISCORD_CLIENT_SECRET;
 }
+// library sync: likes and playlists between devices
+{
+  const song = (id, title = "Song " + id) => ({ id, title, duration: 200, artist: { id: "1", name: "Artist", picture: null }, album: null, cover_small: null, cover_big: null });
+  r = await call("POST", "/signup", { username: "syncer", password: "correct horse", email: "sync@example.com" });
+  const t = r.data.token;
+  const sync = (since, changes) => call("POST", "/me/library", { since, changes }, { token: t });
+  r = await call("POST", "/me/library", { since: 0, changes: [] }); ok(r.status === 401, "library needs sign-in");
+  r = await sync(0, []); ok(r.status === 200 && r.data.changes.length === 0, "empty library");
+  // phone likes a song and makes a playlist
+  r = await sync(0, [{ key: "like:dz:1", at: 1000, value: { song: song("dz:1"), added: 5 } }, { key: "list:abc", at: 1000, value: { name: "Gym", tracks: [song("dz:2")], created: 7 } }]);
+  ok(r.status === 200 && r.data.changes.length === 2, `phone's changes saved (${r.status} ${r.data.error})`);
+  const phoneNext = r.data.next;
+  // PC signs in fresh and gets both
+  r = await sync(0, [{ key: "like:dz:3", at: 1500, value: { song: song("dz:3") } }]);
+  ok(r.data.changes.length === 3 && r.data.changes.find((x) => x.key === "list:abc").value.tracks[0].id === "dz:2", "a new device gets everything, and its own likes are added");
+  // older change loses, newer wins, removals stick
+  r = await sync(0, [{ key: "list:abc", at: 900, value: { name: "Old name", tracks: [] } }]);
+  ok(r.data.changes.find((x) => x.key === "list:abc").value.name === "Gym", "an older change doesn't win");
+  r = await sync(0, [{ key: "like:dz:1", at: 2000, value: null }]);
+  ok(r.data.changes.find((x) => x.key === "like:dz:1").value === null, "an unlike is kept as a removal");
+  r = await sync(phoneNext, []);
+  ok(r.data.changes.some((x) => x.key === "like:dz:1" && x.value === null) && r.data.changes.some((x) => x.key === "like:dz:3"), "the phone gets what changed since its last sync");
+  r = await sync(0, [{ key: "like:dz:9", at: 1000, value: { song: song("dz:8") } }]); ok(r.status === 400, "a like's song must be its key");
+  r = await sync(0, [{ key: "like:local:C:/x.mp3", at: 1000, value: null }]); ok(r.status === 400, "songs on your own computer aren't synced");
+  r = await sync(0, [{ key: "secret:1", at: 1, value: null }]); ok(r.status === 400, "only likes and playlists");
+  r = await sync(0, [{ key: "list:future", at: Date.now() + 10 ** 9, value: { name: "x", tracks: [] } }]);
+  ok(r.data.changes.find((x) => x.key === "list:future").at <= Date.now() + 61_000, "a clock set ahead can't win forever");
+  r = await call("DELETE", "/me", { password: "correct horse" }, { token: t });
+  ok(r.status === 200 && !env.DB.raw.prepare("SELECT 1 FROM library").all().length, "deleting the account deletes the library");
+}
 // junk
 r = await worker.fetch(new Request("https://acc.example/signup", { method: "POST", body: "{nope" }), env); ok(r.status === 400, "bad json");
 r = await call("GET", "/nothing"); ok(r.status === 404, "404");

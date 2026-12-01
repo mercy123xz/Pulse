@@ -94,6 +94,7 @@ async function route(c, method, path) {
   if (method === "POST" && path === "/login") return login(c);
   if (method === "POST" && path === "/logout") return logout(c);
   if (method === "GET" && path === "/me") return me(c);
+  if (method === "POST" && path === "/me/library") return syncLibrary(c);
   if (method === "PUT" && path === "/me") return updateMe(c);
   if (method === "POST" && path === "/me/password") return changePassword(c);
   if (method === "DELETE" && path === "/me") return deleteMe(c);
@@ -126,9 +127,9 @@ async function route(c, method, path) {
 
 // ---------------------------------------------------------------- helpers
 
-async function body(c) {
+async function body(c, max = MAX_BODY) {
   const text = await c.request.text();
-  if (text.length > MAX_BODY) fail(413, "That's too big.");
+  if (text.length > max) fail(413, "That's too big.");
   try {
     const b = JSON.parse(text);
     if (!b || typeof b !== "object" || Array.isArray(b)) throw 0;
@@ -269,9 +270,9 @@ async function auth(c) {
 }
 
 // Keeps only what Pulse needs from each song, so a playlist can't carry anything else.
-function cleanTracks(list) {
+function cleanTracks(list, max = MAX_TRACKS) {
   if (!Array.isArray(list)) fail(400, "Those songs couldn't be read.");
-  if (list.length > MAX_TRACKS) fail(400, `Public playlists can have up to ${MAX_TRACKS} songs.`);
+  if (list.length > max) fail(400, `Public playlists can have up to ${max} songs.`);
   const pic = (v) => {
     if (typeof v !== "string" || v.length > 400) return null;
     try {
@@ -735,9 +736,78 @@ async function deleteMe(c) {
     db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(u.id),
     db.prepare("DELETE FROM resets WHERE user_id = ?").bind(u.id),
     db.prepare("DELETE FROM avatars WHERE user_id = ?").bind(u.id),
+    db.prepare("DELETE FROM library WHERE user_id = ?").bind(u.id),
     db.prepare("DELETE FROM users WHERE id = ?").bind(u.id),
   ]);
   return c.reply(200, { ok: true });
+}
+
+// ---------------------------------------------------------------- your library, synced
+
+// Likes and playlists, the same on every device you sign in on. Each like ("like:<song id>")
+// and each playlist ("list:<its id>") is one row; the newest change to a row wins, and a
+// removal is kept (value NULL) so it doesn't come back from another device.
+//   POST /me/library { since, changes: [{ key, at, value }] } -> { next, changes }
+// `at`: when the change was made (ms). `since`: the `next` from the last sync (0 the first time).
+const LIBRARY_ROWS = 30000; // per account, removals included
+const LIBRARY_TRACKS = 5000; // per playlist
+const LIBRARY_BODY = 8_000_000; // bytes per request (the apps send bigger libraries in parts)
+
+function libraryValue(key, v) {
+  if (v === null) return null;
+  if (!v || typeof v !== "object") fail(400, "Those changes couldn't be read.");
+  if (key.startsWith("like:")) {
+    const [song] = cleanTracks([v.song], 1);
+    if (!song || song.id !== key.slice(5)) fail(400, "That song couldn't be read.");
+    return { song, added: Number.isInteger(v.added) && v.added > 0 ? v.added : 0 };
+  }
+  return { name: str(v.name, 100) || "My playlist", tracks: cleanTracks(v.tracks, LIBRARY_TRACKS), created: Number.isInteger(v.created) && v.created > 0 ? v.created : 0 };
+}
+
+async function syncLibrary(c) {
+  const u = await auth(c);
+  const b = await body(c, LIBRARY_BODY);
+  const since = Number.isInteger(b.since) && b.since > 0 ? b.since : 0;
+  const changes = Array.isArray(b.changes) ? b.changes : [];
+  if (changes.length > 5000) fail(413, "That's too big.");
+  const db = c.env.DB;
+  const nowMs = c.now * 1000;
+  const last = (await db.prepare("SELECT MAX(seq) AS m FROM library WHERE user_id = ?").bind(u.id).first())?.m || 0;
+  const seq = Math.max(nowMs, last + 1);
+  if (changes.length) {
+    const keys = [];
+    const writes = [];
+    for (const ch of changes) {
+      const key = str(ch?.key, 160);
+      if (!/^(like|list):[\w:.\-]{1,150}$/.test(key) || key.startsWith("like:local:")) fail(400, "Those changes couldn't be read.");
+      // A phone or PC with its clock set ahead can't win forever.
+      const at = Math.min(Number.isInteger(ch.at) && ch.at > 0 ? ch.at : 0, nowMs + 60_000);
+      const value = libraryValue(key, ch.value ?? null);
+      keys.push(key);
+      writes.push(
+        db.prepare(
+          "INSERT INTO library (user_id, key, value, at, seq) VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value, at = excluded.at, seq = excluded.seq WHERE excluded.at > library.at",
+        ).bind(u.id, key, value === null ? null : JSON.stringify(value), at, seq),
+      );
+    }
+    const count = (await db.prepare("SELECT COUNT(*) AS n FROM library WHERE user_id = ?").bind(u.id).first())?.n || 0;
+    if (count + keys.length > LIBRARY_ROWS) {
+      const known = new Set();
+      for (let i = 0; i < keys.length; i += 90) {
+        const part = keys.slice(i, i + 90);
+        const rows = await db.prepare(`SELECT key FROM library WHERE user_id = ? AND key IN (${part.map(() => "?").join(",")})`).bind(u.id, ...part).all();
+        for (const r of rows.results || []) known.add(r.key);
+      }
+      if (count + keys.filter((k) => !known.has(k)).length > LIBRARY_ROWS) fail(413, "Your library is too big to sync.");
+    }
+    await db.batch(writes);
+  }
+  const rows = await db.prepare("SELECT key, value, at FROM library WHERE user_id = ? AND seq > ? ORDER BY seq").bind(u.id, since).all();
+  // `next` reaches a few seconds back, so a sync from another device at the same moment isn't missed.
+  return c.reply(200, {
+    next: Math.max(seq - 5000, 0),
+    changes: (rows.results || []).map((r) => ({ key: r.key, at: r.at, value: r.value === null ? null : JSON.parse(r.value) })),
+  });
 }
 
 // ---------------------------------------------------------------- playlists

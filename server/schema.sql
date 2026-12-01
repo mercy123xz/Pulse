@@ -35,3 +35,8 @@ CREATE TABLE IF NOT EXISTS artist_fixes (
   note TEXT,                 -- why, for you
   PRIMARY KEY (artist, item)
 );
+
+-- Likes and playlists synced between your devices: one row per like ("like:<song id>") or
+-- playlist ("list:<id>"). value NULL: removed. at: when it was changed (ms). seq: when the server got it.
+CREATE TABLE IF NOT EXISTS library (user_id INTEGER NOT NULL, key TEXT NOT NULL, value TEXT, at INTEGER NOT NULL, seq INTEGER NOT NULL, PRIMARY KEY (user_id, key));
+CREATE INDEX IF NOT EXISTS library_seq ON library (user_id, seq);

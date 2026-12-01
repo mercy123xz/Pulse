@@ -614,7 +614,7 @@ fun SettingsPage() {
                 Section("About")
                 Text("Pulse for Android ${BuildConfig.VERSION_NAME}", color = P.text, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp))
                 Text(
-                    "Song info from Deezer, audio from YouTube. Your likes and playlists stay on this phone.",
+                    "Song info from Deezer, audio from YouTube. Your likes and playlists stay on this phone, and sync with your account when you sign in.",
                     color = P.muted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
                 Row(Modifier.padding(horizontal = 8.dp)) {
