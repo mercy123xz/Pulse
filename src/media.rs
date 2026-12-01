@@ -26,7 +26,7 @@ fn start(frame: &eframe::Frame, ctx: &egui::Context) -> Option<Inner> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let RawWindowHandle::Win32(h) = frame.window_handle().ok()?.as_raw() else { return None };
     let config = souvlaki::PlatformConfig { dbus_name: "pulse", display_name: "Pulse", hwnd: Some(h.hwnd.get() as *mut _) };
-    let mut controls = souvlaki::MediaControls::new(config).ok()?;
+    let mut controls = souvlaki::MediaControls::new(config).inspect_err(|e| crate::audio::trace(&format!("media controls: start failed: {e:?}"))).ok()?;
     let (tx, events) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
     // Windows calls this from its own thread: hand the event over and wake the window.
@@ -35,7 +35,9 @@ fn start(frame: &eframe::Frame, ctx: &egui::Context) -> Option<Inner> {
             tx.send(e).ok();
             ctx.request_repaint();
         })
+        .inspect_err(|e| crate::audio::trace(&format!("media controls: attach failed: {e:?}")))
         .ok()?;
+    crate::audio::trace("media controls: ready");
     Some(Inner { controls, events, shown: (None, false) })
 }
 
@@ -50,6 +52,7 @@ pub fn sync(app: &mut App, frame: &eframe::Frame, ctx: &egui::Context) {
     let Some(inner) = &app.media.inner else { return };
     let events: Vec<E> = inner.events.try_iter().collect();
     for e in events {
+        crate::audio::trace(&format!("media key: {e:?}"));
         let playing = app.is_playing();
         match e {
             E::Toggle => app.toggle_play(ctx),

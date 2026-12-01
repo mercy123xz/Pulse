@@ -1283,20 +1283,45 @@ async function adminRoute(c, method, path) {
 
 // The page. Everything from the database is put in with textContent, never as HTML, and
 // the Content-Security-Policy only allows this one script.
-const ADMIN_PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=robots content=noindex><title>Pulse admin</title>
+const ADMIN_PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=robots content=noindex><meta name=color-scheme content=dark><title>Pulse admin</title>
 <style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#111;color:#eee}
-main{max-width:900px;margin:0 auto;padding:16px}h1{font-size:18px;margin:0}nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
-button,input,textarea,select{font:inherit;color:inherit;background:#1d1d1d;border:1px solid #333;border-radius:8px;padding:8px 10px}
-button{cursor:pointer}button:hover{background:#262626}button.on{background:#3b5bdb;border-color:#3b5bdb}button.bad{border-color:#a33;color:#f88}
-input,textarea{width:100%}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #262626;text-align:left;vertical-align:top;overflow-wrap:anywhere}
-tr.row{cursor:pointer}tr.row:hover{background:#1a1a1a}.card{background:#171717;border:1px solid #2a2a2a;border-radius:12px;padding:14px;margin:12px 0}
-.row2{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.dim{color:#999;font-size:13px}label{display:block;margin:10px 0 4px;color:#aaa;font-size:13px}
-#msg{position:fixed;left:12px;right:12px;bottom:12px;padding:10px 14px;border-radius:10px;background:#222;border:1px solid #444;display:none}#msg.err{border-color:#a33}
+:root{color-scheme:dark;--bg:#0f0f0f;--s1:#161616;--s2:#1e1e1e;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);--fg:#ededed;--mut:#9a9a9a;--acc:#7c3aed;--lav:#c4b5fd;--bad:#f87171;--h:36px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2{margin:0;font-weight:600;letter-spacing:-.02em}h2{font-size:22px}a{color:var(--lav)}b{font-weight:600}
+header{position:sticky;top:0;z-index:5;background:rgba(15,15,15,.88);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.bar{max-width:960px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:8px;font-size:17px;font-weight:600;letter-spacing:-.02em}.brand .m{color:var(--mut)}
+.mark{width:30px;height:30px;border-radius:9px;background:var(--acc);display:flex;gap:2px;align-items:center;justify-content:center}.mark i{display:block;width:3px;border-radius:2px;background:#fff}.mark i:nth-child(1){height:9px}.mark i:nth-child(2){height:16px}.mark i:nth-child(3){height:11px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+main{max-width:960px;margin:0 auto;padding:28px 20px 96px}
+.head{margin-bottom:20px}.dim{color:var(--mut);font-size:14px}.hint{color:var(--mut);font-size:12px;margin-top:4px}.empty{padding:24px 4px;margin:0}
+.card{background:var(--s1);border:1px solid var(--line);border-radius:16px;padding:20px;margin:16px 0;scroll-margin-top:80px}.card.flush{padding:4px 8px;overflow:hidden}
+button,input,textarea{font:inherit;color:inherit}
+input,textarea{width:100%;height:var(--h);padding:0 12px;background:var(--s2);border:1px solid var(--line2);border-radius:10px}textarea{height:auto;padding:8px 12px;resize:vertical}
+input:focus,textarea:focus{border-color:var(--acc);outline:0}input::placeholder{color:#707070}
+input[type=checkbox]{width:18px;height:18px;padding:0;accent-color:var(--acc)}
+:focus-visible{outline:2px solid var(--lav);outline-offset:2px}
+.btn,.chip{height:var(--h);padding:0 16px;border-radius:999px;border:1px solid var(--line2);background:var(--s2);color:var(--fg);font-weight:500;cursor:pointer;transition:transform .15s cubic-bezier(.3,1.4,.5,1),background .15s}
+.btn:hover,.chip:hover{background:#292929;transform:translateY(-1px)}.btn:active,.chip:active{transform:scale(.97)}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}.btn.primary:hover{background:#8b4cf0}
+.btn.ghost{background:transparent}.btn.danger{background:transparent;color:var(--bad);border-color:rgba(248,113,113,.4)}.btn.danger:hover{background:rgba(248,113,113,.1)}.btn.small{padding:0 12px;font-size:13px}
+.chip{color:var(--mut);flex:none}.chip[aria-selected=true],.chip[aria-pressed=true]{background:var(--fg);border-color:var(--fg);color:#111}
+.row2{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}.field{margin-top:14px}.grid .field:nth-child(-n+2){margin-top:0}.field>label,.lbl{display:block;margin-bottom:6px;color:var(--mut);font-size:13px;font-weight:500}
+.toggle{display:flex;align-items:center;gap:10px;height:var(--h);color:var(--fg)!important;font-size:15px!important;cursor:pointer}
+.top{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:4px}
+.tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.tag{padding:2px 10px;border-radius:999px;border:1px solid var(--line);background:var(--s2);color:var(--mut);font-size:12px;white-space:nowrap}
+table{width:100%;border-collapse:collapse}th{padding:10px 12px;color:var(--mut);font-size:12px;font-weight:500;text-align:left}td{padding:12px;border-top:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}td .tags{margin:0}
+tr.row{cursor:pointer}tr.row:hover td{background:var(--s2)}
+.zone{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+.quote{margin:10px 0 0;padding:8px 12px;border-left:2px solid var(--line2);color:var(--mut);font-size:14px}
+.login{max-width:380px;margin:12vh auto 0;padding:28px}.login h1{font-size:22px;margin:20px 0 4px}.login .btn{width:100%;margin-top:16px}
+#msg{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);max-width:calc(100% - 32px);padding:10px 18px;border-radius:999px;background:var(--fg);color:#111;font-weight:500;display:none;z-index:9}#msg.err{background:#2a1214;color:#fecaca;border:1px solid rgba(248,113,113,.4)}
+@media(max-width:640px){:root{--h:44px}input,textarea{font-size:16px}.hide-sm{display:none}.grid{grid-template-columns:1fr}.grid .field:nth-child(2){margin-top:14px}.out{margin-left:auto;order:2}.tabs{margin-left:0;order:3;width:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}main{padding-top:20px}.card{padding:16px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
-<main id=app></main><div id=msg></div>
+<header id=top></header><main id=app></main><div id=msg role=status aria-live=polite></div>
 <script nonce="NONCE">
-const app = document.getElementById("app"), msg = document.getElementById("msg");
+const app = document.getElementById("app"), topbar = document.getElementById("top"), msg = document.getElementById("msg");
 let token = sessionStorage.getItem("t") || "", tab = "users", timer;
 const h = (t, a = {}, ...k) => { const e = document.createElement(t); for (const [n, v] of Object.entries(a)) { if (n === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f); else if (n in e) e[n] = v; else e.setAttribute(n, v); } e.append(...k.flat(Infinity).filter((x) => x != null && x !== false)); return e; };
 const say = (t, bad) => { msg.textContent = t; msg.className = bad ? "err" : ""; msg.style.display = "block"; clearTimeout(timer); timer = setTimeout(() => (msg.style.display = "none"), bad ? 6000 : 2500); };
@@ -1307,68 +1332,90 @@ async function api(method, path, data) {
   if (!r.ok) throw new Error(j.error || "Failed (" + r.status + ")");
   return j;
 }
-const run = async (f, done) => { try { await f(); if (done) say(done); } catch (e) { say(e.message, true); } };
+const run = async (f, done, onFail) => { try { await f(); if (done) say(done); } catch (e) { say(e.message, true); if (onFail) onFail(); } };
 const date = (s) => new Date(s * 1000).toLocaleDateString();
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const jump = (e) => e.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "start" });
+const note = (t) => h("p", { className: "dim empty" }, t);
+const tag = (t) => h("span", { className: "tag" }, t);
+const btn = (label, f, kind = "") => h("button", { className: "btn " + kind, type: "button", on: { click: f } }, label);
+const field = (label, input, hint) => h("div", { className: "field" }, h("label", {}, label), input, hint ? h("div", { className: "hint" }, hint) : null);
+const head = (t, d) => h("div", { className: "head" }, h("h2", {}, t), h("div", { className: "dim" }, d));
+const fill = (box, f) => (box.replaceChildren(note("Loading…")), run(f, null, () => box.replaceChildren(note("Couldn't load. Check your connection and try again."))));
+const signout = () => { token = ""; sessionStorage.removeItem("t"); render(); };
+const brand = () => h("div", { className: "brand" }, h("span", { className: "mark" }, h("i"), h("i"), h("i")), h("span", { className: "m" }, "Pulse"), "admin");
 function render() {
   app.replaceChildren();
   if (!token) {
-    const t = h("input", { type: "password", placeholder: "Admin token", autocomplete: "off" });
-    const go = async () => { token = t.value; sessionStorage.setItem("t", token); await run(() => api("GET", "/users?q=")); if (token) render(); };
+    topbar.replaceChildren(h("div", { className: "bar" }, brand()));
+    const t = h("input", { type: "password", placeholder: "Admin token", autocomplete: "off", "aria-label": "Admin token" });
+    const go = async () => { if (!t.value) return; token = t.value; sessionStorage.setItem("t", token); await run(() => api("GET", "/users?q=")); if (token) render(); };
     t.addEventListener("keydown", (e) => e.key === "Enter" && go());
-    app.append(h("h1", {}, "Pulse admin"), h("div", { className: "card" }, t, h("div", { className: "row2" }, h("button", { on: { click: go } }, "Sign in"))));
+    app.append(h("div", { className: "card login" }, h("h1", {}, "Sign in"), h("div", { className: "dim" }, "Enter the admin token to continue."), h("div", { className: "field" }, t), btn("Sign in", go, "primary")));
     return;
   }
-  const body = h("div");
-  const tabs = [["users", "Users"], ["playlists", "Playlists"], ["song", "Song fixes"], ["artist", "Artist fixes"]];
-  app.append(h("h1", {}, "Pulse admin"), h("nav", {}, tabs.map(([k, n]) => h("button", { className: tab === k ? "on" : "", on: { click: () => { tab = k; render(); } } }, n)), h("button", { on: { click: () => { token = ""; sessionStorage.removeItem("t"); render(); } } }, "Sign out")), body);
+  const tabs = [["users", "Users"], ["playlists", "Playlists"], ["song", "Song fixes"], ["artist", "Artist fixes"]], body = h("div");
+  topbar.replaceChildren(h("div", { className: "bar" }, brand(), h("nav", { className: "tabs", role: "tablist" }, tabs.map(([k, n]) => h("button", { className: "chip", type: "button", role: "tab", "aria-selected": String(tab === k), on: { click: () => { tab = k; render(); } } }, n))), btn("Sign out", signout, "ghost out")));
+  app.append(body);
   ({ users, playlists, song: () => fixes(body, "song"), artist: () => fixes(body, "artist") })[tab](body);
 }
 function users(box) {
-  const q = h("input", { placeholder: "Search username or email", autofocus: true }), list = h("div"), detail = h("div");
-  const load = () => run(async () => {
+  const q = h("input", { type: "search", placeholder: "Search username or email", "aria-label": "Search accounts", autofocus: true }), list = h("div"), detail = h("div");
+  const row = (u) => h("tr", { className: "row", tabindex: 0, on: { click: () => open(u.id), keydown: (e) => e.key === "Enter" && open(u.id) } },
+    h("td", {}, h("b", {}, u.username), h("div", { className: "dim" }, "#" + u.id)), h("td", { className: "hide-sm" }, u.email || "–"), h("td", { className: "hide-sm" }, date(u.created)),
+    h("td", {}, h("div", { className: "tags" }, u.supporter ? tag("supporter") : null, u.discord_name ? tag("discord") : null, u.playlists ? tag(u.playlists + (u.playlists === 1 ? " playlist" : " playlists")) : null)));
+  const load = () => fill(list, async () => {
     const { users } = await api("GET", "/users?q=" + encodeURIComponent(q.value));
-    list.replaceChildren(h("table", {}, h("tr", {}, ["id", "username", "email", "joined", ""].map((x) => h("th", {}, x))), users.map((u) => h("tr", { className: "row", on: { click: () => open(u.id) } },
-      h("td", {}, u.id), h("td", {}, u.username), h("td", {}, u.email || "–"), h("td", {}, date(u.created)), h("td", { className: "dim" }, [u.supporter ? "supporter" : "", u.discord_name ? "discord" : "", u.playlists ? u.playlists + " pl" : ""].filter(Boolean).join(" · "))))));
+    list.replaceChildren(users.length ? h("div", { className: "card flush" }, h("table", {}, h("tr", {}, h("th", {}, "User"), h("th", { className: "hide-sm" }, "Email"), h("th", { className: "hide-sm" }, "Joined"), h("th")), users.map(row))) : note("No accounts match."), ...(users.length === 50 ? [note("Showing the newest 50. Search to narrow it down.")] : []));
   });
   const open = (id) => run(async () => {
     const { user: u, playlists: pls, sessions } = await api("GET", "/users/" + id);
-    const bio = h("textarea", { rows: 3, value: u.bio }), email = h("input", { value: u.email || "" }), sup = h("input", { type: "checkbox", checked: !!u.supporter, style: "width:auto" });
-    const act = (label, path, ok, bad) => h("button", { className: bad ? "bad" : "", on: { click: () => { if (bad) { const t = prompt("Type the username (" + u.username + ") to confirm"); if (t !== u.username) return; } run(async () => { await api(bad ? "DELETE" : "POST", "/users/" + id + path); if (bad) { detail.replaceChildren(); load(); } else open(id); }, ok); } } }, label);
+    const bio = h("textarea", { rows: 3, value: u.bio || "", "aria-label": "Bio" }), email = h("input", { value: u.email || "", "aria-label": "Email" }), sup = h("input", { type: "checkbox", checked: !!u.supporter });
+    const act = (label, path, done) => btn(label, () => run(async () => { await api("POST", "/users/" + id + path); open(id); }, done));
+    const del = btn("Delete account", () => { if (prompt("Type the username (" + u.username + ") to confirm") !== u.username) return; run(async () => { await api("DELETE", "/users/" + id); detail.replaceChildren(); load(); }, "Account deleted"); }, "danger");
+    const save = () => run(async () => { await api("PATCH", "/users/" + id, { bio: bio.value, email: email.value, supporter: sup.checked }); open(id); load(); }, "Saved");
     detail.replaceChildren(h("div", { className: "card" },
-      h("h1", {}, u.username, " ", h("span", { className: "dim" }, "#" + u.id + " · joined " + date(u.created) + (u.has_password ? "" : " · no password") + " · " + sessions + " active sign-ins")),
-      h("label", {}, "Bio"), bio, h("label", {}, "Email"), email, h("label", {}, "Supporter ", sup),
-      h("div", { className: "row2" }, h("button", { on: { click: () => run(async () => { await api("PATCH", "/users/" + id, { bio: bio.value, email: email.value, supporter: sup.checked }); open(id); load(); }, "Saved") } }, "Save"),
-        act("Sign out everywhere", "/logout", "Signed out"), u.avatar_v ? act("Remove picture", "/remove-avatar", "Picture removed") : null, u.discord_id ? act("Unlink Discord (" + u.discord_name + ")", "/unlink-discord", "Unlinked") : null, act("Delete account", "", "Deleted", true)),
-      pls.length ? h("div", { className: "dim" }, "Playlists: " + pls.map((x) => x.name + (x.hidden ? " (hidden)" : "") + " [" + x.id + "]").join(", ")) : null));
-    detail.scrollIntoView();
+      h("div", { className: "top" }, h("div", {}, h("h2", {}, u.username), h("div", { className: "tags" }, tag("#" + u.id), tag("joined " + date(u.created)), tag(sessions + " active sign-ins"), u.has_password ? null : tag("no password"))), btn("Close", () => detail.replaceChildren(), "ghost")),
+      field("Bio", bio), h("div", { className: "grid" }, field("Email", email), h("div", { className: "field" }, h("span", { className: "lbl" }, "Status"), h("label", { className: "toggle" }, sup, "Supporter"))),
+      h("div", { className: "row2" }, btn("Save", save, "primary"), act("Sign out everywhere", "/logout", "Signed out"), u.avatar_v ? act("Remove picture", "/remove-avatar", "Picture removed") : null, u.discord_id ? act("Unlink Discord (" + u.discord_name + ")", "/unlink-discord", "Unlinked") : null),
+      pls.length ? h("div", { className: "tags" }, pls.map((x) => tag(x.name + (x.hidden ? " (hidden)" : "") + " · " + x.id))) : null,
+      h("div", { className: "zone" }, h("div", {}, h("b", {}, "Delete account"), h("div", { className: "dim" }, "Removes the account, its playlists, sign-ins and picture. This can't be undone.")), del)));
+    jump(detail.firstChild);
   });
   q.addEventListener("input", () => { clearTimeout(q.t); q.t = setTimeout(load, 250); });
-  box.append(q, detail, list); load();
+  box.append(head("Users", "Search, edit or remove accounts."), q, detail, list); load();
 }
 function playlists(box) {
-  const all = h("input", { type: "checkbox", style: "width:auto" }), list = h("div");
-  const load = () => run(async () => {
-    const { playlists } = await api("GET", "/playlists" + (all.checked ? "?all=1" : ""));
-    const act = (p, label, path, method = "POST", bad) => h("button", { className: bad ? "bad" : "", on: { click: () => { if (bad && !confirm("Delete \\"" + p.name + "\\" by " + p.username + "?")) return; run(async () => { await api(method, "/playlists/" + p.id + path); load(); }); } } }, label);
-    const card = (p) => h("div", { className: "card" }, h("b", {}, p.name), " ", h("span", { className: "dim" }, "by " + p.username + " · " + p.count + " songs · " + p.reports + " reports" + (p.hidden ? " · HIDDEN" : "") + " · " + p.id),
-      p.reasons ? h("div", { className: "dim" }, p.reasons) : null,
-      h("div", { className: "row2" }, act(p, p.hidden ? "Unhide" : "Hide", p.hidden ? "/unhide" : "/hide"), p.reports ? act(p, "Clear reports", "/clear-reports") : null, act(p, "Delete", "", "DELETE", true)));
-    list.replaceChildren(...(playlists.length ? playlists.map(card) : [h("p", { className: "dim" }, "Nothing reported or hidden.")]));
+  let all = false;
+  const list = h("div"), toggle = h("button", { className: "chip", type: "button", "aria-pressed": "false", on: { click: () => { all = !all; toggle.setAttribute("aria-pressed", String(all)); load(); } } }, "Show all playlists");
+  const load = () => fill(list, async () => {
+    const { playlists } = await api("GET", "/playlists" + (all ? "?all=1" : ""));
+    const act = (p, label, path, method = "POST", kind = "") => btn(label, () => { if (kind && !confirm('Delete "' + p.name + '" by ' + p.username + "?")) return; run(async () => { await api(method, "/playlists/" + p.id + path); load(); }); }, kind);
+    const card = (p) => h("div", { className: "card" }, h("b", {}, p.name), h("div", { className: "tags" }, tag("by " + p.username), tag(p.count + " songs"), tag(p.reports + (p.reports === 1 ? " report" : " reports")), p.hidden ? tag("hidden") : null, tag(p.id)),
+      p.reasons ? h("div", { className: "quote" }, p.reasons) : null,
+      h("div", { className: "row2" }, act(p, p.hidden ? "Unhide" : "Hide", p.hidden ? "/unhide" : "/hide"), p.reports ? act(p, "Clear reports", "/clear-reports") : null, act(p, "Delete", "", "DELETE", "danger")));
+    list.replaceChildren(...(playlists.length ? playlists.map(card) : [note(all ? "No playlists yet." : "Nothing reported or hidden.")]));
   });
-  all.addEventListener("change", load);
-  box.append(h("label", {}, "Show all playlists ", all), list); load();
+  box.append(head("Playlists", "Reported and hidden playlists show first."), toggle, list); load();
 }
 function fixes(box, kind) {
-  const fields = kind === "song" ? [["id", "Song id or Deezer link (dz:3135556)"], ["duration", "Real length, seconds"], ["video", "YouTube link or video id"], ["note", "Note"]] : [["artist", "Deezer artist number"], ["item", "track:N, album:N or *"], ["action", "add, hide or notidal"], ["note", "Note"]];
-  const inputs = Object.fromEntries(fields.map(([k, p]) => [k, h("input", { placeholder: p })])), list = h("div");
-  const load = () => run(async () => {
+  const song = kind === "song";
+  const fields = song ? [["id", "Song id", "dz:3135556, or paste its Deezer link"], ["duration", "Real length", "Whole seconds"], ["video", "YouTube video", "Link or video id"], ["note", "Note", "Why this fix exists"]] : [["artist", "Deezer artist number", ""], ["item", "Item", "track:N, album:N or *"], ["action", "Action", "add, hide or notidal"], ["note", "Note", ""]];
+  const inputs = Object.fromEntries(fields.map(([k, l]) => [k, h("input", { "aria-label": l })])), list = h("div");
+  const link = (t, href) => h("a", { href, target: "_blank", rel: "noopener noreferrer", on: { click: (e) => e.stopPropagation() } }, t);
+  const cell = (k, v) => (v = v ?? "", k === "id" && /^dz:\\d+$/.test(v) ? link(v, "https://www.deezer.com/track/" + v.slice(3)) : k === "video" && /^[\\w-]{6,20}$/.test(v) ? link(v, "https://youtu.be/" + v) : String(v));
+  const keys = song ? ["id"] : ["artist", "item"];
+  const edit = (r) => { fields.forEach(([k]) => (inputs[k].value = r[k] ?? "")); jump(form); inputs[fields[0][0]].focus({ preventScroll: true }); };
+  const load = () => fill(list, async () => {
     const { rows } = await api("GET", "/fixes/" + kind);
-    list.replaceChildren(h("table", {}, h("tr", {}, fields.map(([k]) => h("th", {}, k)), h("th")), rows.map((r) => h("tr", { className: "row", on: { click: () => fields.forEach(([k]) => (inputs[k].value = r[k] ?? "")) } },
-      fields.map(([k]) => h("td", {}, r[k] ?? "")),
-      h("td", {}, h("button", { className: "bad", on: { click: (e) => { e.stopPropagation(); if (!confirm("Delete this fix?")) return; const keys = kind === "song" ? ["id"] : ["artist", "item"]; run(async () => { await api("DELETE", "/fixes/" + kind + "?" + new URLSearchParams(Object.fromEntries(keys.map((k) => [k, r[k]])))); load(); }); } } }, "✕"))))));
+    const del = (r) => btn("Remove", (e) => { e.stopPropagation(); if (!confirm("Remove this fix?")) return; run(async () => { await api("DELETE", "/fixes/" + kind + "?" + new URLSearchParams(Object.fromEntries(keys.map((k) => [k, r[k]])))); load(); }, "Removed"); }, "danger small");
+    list.replaceChildren(rows.length ? h("div", { className: "card flush" }, h("table", {}, h("tr", {}, fields.map(([k, l]) => h("th", {}, l)), h("th")),
+      rows.map((r) => h("tr", { className: "row", tabindex: 0, on: { click: () => edit(r), keydown: (e) => e.key === "Enter" && edit(r) } }, fields.map(([k]) => h("td", {}, cell(k, r[k]))), h("td", {}, del(r)))))) : note("No fixes yet. Add one above."));
   });
-  box.append(h("div", { className: "card" }, fields.map(([k, p]) => [h("label", {}, p), inputs[k]]), h("div", { className: "row2" }, h("button", { on: { click: () => run(async () => { await api("PUT", "/fixes/" + kind, Object.fromEntries(fields.map(([k]) => [k, inputs[k].value]))); load(); }, "Saved") } }, "Add / update")), h("div", { className: "dim" }, "Tap a row to edit it.")), list);
-  load();
+  const save = () => run(async () => { await api("PUT", "/fixes/" + kind, Object.fromEntries(fields.map(([k]) => [k, inputs[k].value]))); load(); }, "Saved");
+  const form = h("div", { className: "card" }, h("div", { className: "grid" }, fields.map(([k, l, p]) => field(l, inputs[k], p))),
+    h("div", { className: "row2" }, btn("Add / update", save, "primary"), btn("Clear", () => fields.forEach(([k]) => (inputs[k].value = "")), "ghost")), h("div", { className: "hint" }, "Select a row below to edit it. Saving an existing id replaces it."));
+  box.append(head(song ? "Song fixes" : "Artist fixes", song ? "Make Pulse play the right video, or show the real length of a song." : "Add or hide songs and releases on an artist page."), form, list); load();
 }
 render();
 </script>`;
