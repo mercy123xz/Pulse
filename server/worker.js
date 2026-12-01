@@ -44,6 +44,8 @@ const RESERVED = new Set([
 
 export default {
   async fetch(request, env) {
+    const adminUrl = new URL(request.url);
+    if (adminUrl.pathname === "/admin" || adminUrl.pathname.startsWith("/admin/")) return admin(request, env, adminUrl);
     const origin = request.headers.get("Origin") || "";
     // DEV_ORIGIN: a local copy of the website, for testing (server/serve.mjs sets it).
     const allowed = env.DEV_ORIGIN ? [...ALLOWED_ORIGINS, env.DEV_ORIGIN] : ALLOWED_ORIGINS;
@@ -727,16 +729,7 @@ async function deleteMe(c) {
     // Made with Discord, no password yet: typing the username is the check.
     if (str(b.confirm, 40).toLowerCase() !== u.username) fail(401, "Type your username to confirm.");
   } else if (!sameText(await hashPassword(String(b.password || "").slice(0, 200), row.pass_salt), row.pass_hash)) fail(401, "That password is wrong.");
-  const db = c.env.DB;
-  await db.batch([
-    db.prepare("DELETE FROM oauth WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM reports WHERE playlist_id IN (SELECT id FROM playlists WHERE user_id = ?)").bind(u.id),
-    db.prepare("DELETE FROM playlists WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM resets WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM avatars WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM users WHERE id = ?").bind(u.id),
-  ]);
+  await deleteUser(c.env.DB, u.id);
   return c.reply(200, { ok: true });
 }
 
@@ -1136,3 +1129,246 @@ async function tidalArtistItems(env, id, kind, country, pages = 1) {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- admin
+
+// /admin: a page for the owner (delete or edit accounts, review reported playlists, edit the
+// song and artist fixes). It only exists when the secret ADMIN_TOKEN is set. Every call needs
+// that token in an Authorization header (so another website can't make the browser do
+// anything), wrong tries are rate limited, and changes are written to the Worker's logs.
+
+const FIXES = {
+  song: { table: "song_fixes", key: ["id"], cols: ["duration", "video", "note"] },
+  artist: { table: "artist_fixes", key: ["artist", "item"], cols: ["action", "note"] },
+};
+
+async function deleteUser(db, id) {
+  await db.batch([
+    db.prepare("DELETE FROM oauth WHERE user_id = ? OR found_user = ?").bind(id, id),
+    db.prepare("DELETE FROM reports WHERE playlist_id IN (SELECT id FROM playlists WHERE user_id = ?)").bind(id),
+    db.prepare("DELETE FROM playlists WHERE user_id = ?").bind(id),
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id),
+    db.prepare("DELETE FROM resets WHERE user_id = ?").bind(id),
+    db.prepare("DELETE FROM avatars WHERE user_id = ?").bind(id),
+    db.prepare("DELETE FROM users WHERE id = ?").bind(id),
+  ]);
+}
+
+async function admin(request, env, url) {
+  const send = (status, data, type = "application/json", extra = {}) =>
+    new Response(type === "application/json" ? JSON.stringify(data) : data, {
+      status,
+      headers: { "Content-Type": type, "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "X-Content-Type-Options": "nosniff", ...extra },
+    });
+  if (!env.ADMIN_TOKEN) return send(404, { error: "Not found." });
+  const path = url.pathname.replace(/\/+$/, "");
+  if (path === "/admin") {
+    const nonce = randomHex(16);
+    const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+    return send(200, ADMIN_PAGE.replace("NONCE", nonce), "text/html;charset=utf-8", { "Content-Security-Policy": csp, "Referrer-Policy": "no-referrer" });
+  }
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== url.origin) return send(403, { error: "Not allowed from another website." });
+  const c = { env, request, reply: send, ip: request.headers.get("CF-Connecting-IP") || "unknown", now: Math.floor(Date.now() / 1000) };
+  try {
+    if (await overLimit(c, "admin", c.ip, 10, 900)) fail(429, "Too many wrong tokens. Wait 15 minutes.");
+    const token = (request.headers.get("Authorization") || "").replace(/^Bearer /, "");
+    if (!sameText(await sha256(token), await sha256(env.ADMIN_TOKEN))) {
+      await note(c, "admin", c.ip);
+      fail(401, "Wrong token.");
+    }
+    if (!path.startsWith("/admin/api/")) fail(404, "Not found.");
+    if (request.method !== "GET") console.log("admin", request.method, path);
+    return await adminRoute(c, request.method, path.slice("/admin/api".length));
+  } catch (e) {
+    if (e instanceof Reply) return send(e.status, { error: e.message });
+    console.error(e);
+    return send(500, { error: "Something went wrong on the server." });
+  }
+}
+
+async function adminRoute(c, method, path) {
+  const db = c.env.DB;
+  const m = (re) => path.match(re);
+  const q = new URL(c.request.url).searchParams;
+  const b = method === "PUT" || method === "PATCH" ? await body(c) : {};
+  const ok = () => c.reply(200, { ok: true });
+  let p;
+  if (method === "GET" && path === "/users") {
+    const s = `%${(q.get("q") || "").trim().toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+    const rows = await db
+      .prepare("SELECT id, username, email, created, supporter, discord_name, (SELECT COUNT(*) FROM playlists WHERE user_id = users.id) AS playlists FROM users WHERE username LIKE ? ESCAPE '\\' OR lower(email) LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 50")
+      .bind(s, s)
+      .all();
+    return c.reply(200, { users: rows.results || [] });
+  }
+  if ((p = m(/^\/users\/(\d{1,9})$/))) {
+    const id = +p[1];
+    if (method === "GET") {
+      const u = await db.prepare("SELECT id, username, email, bio, created, supporter, avatar_v, discord_id, discord_name, pass_hash != '' AS has_password FROM users WHERE id = ?").bind(id).first();
+      if (!u) fail(404, "No such account.");
+      const lists = await db.prepare("SELECT id, name, count, hidden FROM playlists WHERE user_id = ? ORDER BY updated DESC").bind(id).all();
+      const s = await db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires > ?").bind(id, c.now).first();
+      return c.reply(200, { user: u, playlists: lists.results || [], sessions: s?.n || 0 });
+    }
+    if (method === "PATCH") {
+      if (!(await db.prepare("SELECT 1 FROM users WHERE id = ?").bind(id).first())) fail(404, "No such account.");
+      if ("bio" in b) await db.prepare("UPDATE users SET bio = ? WHERE id = ?").bind(str(b.bio, 300), id).run();
+      if ("supporter" in b) await db.prepare("UPDATE users SET supporter = ? WHERE id = ?").bind(b.supporter ? 1 : 0, id).run();
+      if ("email" in b) {
+        const email = str(b.email, 300).toLowerCase();
+        if (email) {
+          checkEmail(email);
+          await emailFree(c, email, id);
+        }
+        await db.batch([db.prepare("UPDATE users SET email = ? WHERE id = ?").bind(email || null, id), db.prepare("DELETE FROM resets WHERE user_id = ?").bind(id)]);
+      }
+      return ok();
+    }
+    if (method === "DELETE") return (await deleteUser(db, id), ok());
+  }
+  if (method === "POST" && (p = m(/^\/users\/(\d{1,9})\/(logout|remove-avatar|unlink-discord)$/))) {
+    const id = +p[1];
+    if (p[2] === "logout") await db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id).run();
+    else if (p[2] === "remove-avatar") await db.batch([db.prepare("DELETE FROM avatars WHERE user_id = ?").bind(id), db.prepare("UPDATE users SET avatar_v = 0 WHERE id = ?").bind(id)]);
+    else await db.prepare("UPDATE users SET discord_id = NULL, discord_name = NULL WHERE id = ?").bind(id).run();
+    return ok();
+  }
+  if (method === "GET" && path === "/playlists") {
+    const rows = await db
+      .prepare(
+        "SELECT p.id, p.name, p.count, p.hidden, p.updated, u.username, (SELECT COUNT(*) FROM reports r WHERE r.playlist_id = p.id) AS reports, (SELECT group_concat(reason, ' | ') FROM reports r WHERE r.playlist_id = p.id AND reason != '') AS reasons FROM playlists p JOIN users u ON u.id = p.user_id WHERE ? = 1 OR p.hidden = 1 OR reports > 0 ORDER BY reports DESC, p.updated DESC LIMIT 100"
+      )
+      .bind(q.get("all") ? 1 : 0)
+      .all();
+    return c.reply(200, { playlists: rows.results || [] });
+  }
+  if ((p = m(/^\/playlists\/([A-Za-z0-9]{10})(?:\/(hide|unhide|clear-reports))?$/))) {
+    if (method === "DELETE" && !p[2]) return (await db.batch([db.prepare("DELETE FROM reports WHERE playlist_id = ?").bind(p[1]), db.prepare("DELETE FROM playlists WHERE id = ?").bind(p[1])]), ok());
+    if (method === "POST" && p[2] === "clear-reports") return (await db.prepare("DELETE FROM reports WHERE playlist_id = ?").bind(p[1]).run(), ok());
+    if (method === "POST" && p[2]) return (await db.prepare("UPDATE playlists SET hidden = ? WHERE id = ?").bind(p[2] === "hide" ? 1 : 0, p[1]).run(), ok());
+  }
+  if ((p = m(/^\/fixes\/(song|artist)$/))) {
+    const f = FIXES[p[1]];
+    if (method === "GET") return c.reply(200, { rows: (await db.prepare(`SELECT * FROM ${f.table} ORDER BY ${f.key[0]} LIMIT 500`).all()).results || [] });
+    const v = method === "PUT" ? b : Object.fromEntries(q);
+    const row = {};
+    for (const k of f.key) row[k] = str(v[k], 80);
+    // A Deezer link or bare number becomes dz:<number>.
+    if (p[1] === "song") row.id = row.id.replace(/^\d+$/, "dz:$&").replace(/^.*deezer\.com\/(?:[a-z-]+\/)?track\/(\d+).*$/i, "dz:$1");
+    if (p[1] === "song" && !/^[a-z]+:[\w.-]{1,64}$/i.test(row.id)) fail(400, "Song id looks like dz:3135556 (or paste its Deezer link).");
+    if (p[1] === "artist" && !(/^\d{1,12}$/.test(row.artist) && /^(track:\d{1,12}|album:\d{1,12}|\*)$/.test(row.item))) fail(400, "Artist is a Deezer number; item is track:N, album:N or *.");
+    if (method === "DELETE") return (await db.prepare(`DELETE FROM ${f.table} WHERE ${f.key.map((k) => k + " = ?").join(" AND ")}`).bind(...f.key.map((k) => row[k])).run(), ok());
+    if (method === "PUT") {
+      if (p[1] === "song") {
+        const d = b.duration === "" || b.duration == null ? null : Number(b.duration);
+        // A YouTube link works too: its video id is the 11 characters after v= (or youtu.be/).
+        const raw = str(b.video, 200);
+        const video = (raw.match(/(?:[?&]v=|youtu\.be\/|\/(?:embed|shorts)\/)([\w-]{11})/) || [])[1] || raw || null;
+        if (d !== null && !(Number.isInteger(d) && d > 0 && d < 86400)) fail(400, "Duration is whole seconds.");
+        if (video && !/^[\w-]{6,20}$/.test(video)) fail(400, "That doesn't look like a YouTube video id.");
+        if (d === null && !video) fail(400, "Give a duration or a video.");
+        Object.assign(row, { duration: d, video, note: str(b.note, 200) || null });
+      } else {
+        if (!["add", "hide", "notidal"].includes(b.action)) fail(400, "Action is add, hide or notidal.");
+        Object.assign(row, { action: b.action, note: str(b.note, 200) || null });
+      }
+      const cols = Object.keys(row);
+      await db.prepare(`INSERT OR REPLACE INTO ${f.table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).bind(...cols.map((k) => row[k])).run();
+      return ok();
+    }
+  }
+  fail(404, "Not found.");
+}
+
+// The page. Everything from the database is put in with textContent, never as HTML, and
+// the Content-Security-Policy only allows this one script.
+const ADMIN_PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=robots content=noindex><title>Pulse admin</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#111;color:#eee}
+main{max-width:900px;margin:0 auto;padding:16px}h1{font-size:18px;margin:0}nav{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+button,input,textarea,select{font:inherit;color:inherit;background:#1d1d1d;border:1px solid #333;border-radius:8px;padding:8px 10px}
+button{cursor:pointer}button:hover{background:#262626}button.on{background:#3b5bdb;border-color:#3b5bdb}button.bad{border-color:#a33;color:#f88}
+input,textarea{width:100%}table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #262626;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+tr.row{cursor:pointer}tr.row:hover{background:#1a1a1a}.card{background:#171717;border:1px solid #2a2a2a;border-radius:12px;padding:14px;margin:12px 0}
+.row2{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.dim{color:#999;font-size:13px}label{display:block;margin:10px 0 4px;color:#aaa;font-size:13px}
+#msg{position:fixed;left:12px;right:12px;bottom:12px;padding:10px 14px;border-radius:10px;background:#222;border:1px solid #444;display:none}#msg.err{border-color:#a33}
+</style>
+<main id=app></main><div id=msg></div>
+<script nonce="NONCE">
+const app = document.getElementById("app"), msg = document.getElementById("msg");
+let token = sessionStorage.getItem("t") || "", tab = "users", timer;
+const h = (t, a = {}, ...k) => { const e = document.createElement(t); for (const [n, v] of Object.entries(a)) { if (n === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f); else if (n in e) e[n] = v; else e.setAttribute(n, v); } e.append(...k.flat(Infinity).filter((x) => x != null && x !== false)); return e; };
+const say = (t, bad) => { msg.textContent = t; msg.className = bad ? "err" : ""; msg.style.display = "block"; clearTimeout(timer); timer = setTimeout(() => (msg.style.display = "none"), bad ? 6000 : 2500); };
+async function api(method, path, data) {
+  const r = await fetch("/admin/api" + path, { method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: data === undefined ? undefined : JSON.stringify(data) });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { token = ""; sessionStorage.removeItem("t"); render(); }
+  if (!r.ok) throw new Error(j.error || "Failed (" + r.status + ")");
+  return j;
+}
+const run = async (f, done) => { try { await f(); if (done) say(done); } catch (e) { say(e.message, true); } };
+const date = (s) => new Date(s * 1000).toLocaleDateString();
+function render() {
+  app.replaceChildren();
+  if (!token) {
+    const t = h("input", { type: "password", placeholder: "Admin token", autocomplete: "off" });
+    const go = async () => { token = t.value; sessionStorage.setItem("t", token); await run(() => api("GET", "/users?q=")); if (token) render(); };
+    t.addEventListener("keydown", (e) => e.key === "Enter" && go());
+    app.append(h("h1", {}, "Pulse admin"), h("div", { className: "card" }, t, h("div", { className: "row2" }, h("button", { on: { click: go } }, "Sign in"))));
+    return;
+  }
+  const body = h("div");
+  const tabs = [["users", "Users"], ["playlists", "Playlists"], ["song", "Song fixes"], ["artist", "Artist fixes"]];
+  app.append(h("h1", {}, "Pulse admin"), h("nav", {}, tabs.map(([k, n]) => h("button", { className: tab === k ? "on" : "", on: { click: () => { tab = k; render(); } } }, n)), h("button", { on: { click: () => { token = ""; sessionStorage.removeItem("t"); render(); } } }, "Sign out")), body);
+  ({ users, playlists, song: () => fixes(body, "song"), artist: () => fixes(body, "artist") })[tab](body);
+}
+function users(box) {
+  const q = h("input", { placeholder: "Search username or email", autofocus: true }), list = h("div"), detail = h("div");
+  const load = () => run(async () => {
+    const { users } = await api("GET", "/users?q=" + encodeURIComponent(q.value));
+    list.replaceChildren(h("table", {}, h("tr", {}, ["id", "username", "email", "joined", ""].map((x) => h("th", {}, x))), users.map((u) => h("tr", { className: "row", on: { click: () => open(u.id) } },
+      h("td", {}, u.id), h("td", {}, u.username), h("td", {}, u.email || "–"), h("td", {}, date(u.created)), h("td", { className: "dim" }, [u.supporter ? "supporter" : "", u.discord_name ? "discord" : "", u.playlists ? u.playlists + " pl" : ""].filter(Boolean).join(" · "))))));
+  });
+  const open = (id) => run(async () => {
+    const { user: u, playlists: pls, sessions } = await api("GET", "/users/" + id);
+    const bio = h("textarea", { rows: 3, value: u.bio }), email = h("input", { value: u.email || "" }), sup = h("input", { type: "checkbox", checked: !!u.supporter, style: "width:auto" });
+    const act = (label, path, ok, bad) => h("button", { className: bad ? "bad" : "", on: { click: () => { if (bad) { const t = prompt("Type the username (" + u.username + ") to confirm"); if (t !== u.username) return; } run(async () => { await api(bad ? "DELETE" : "POST", "/users/" + id + path); if (bad) { detail.replaceChildren(); load(); } else open(id); }, ok); } } }, label);
+    detail.replaceChildren(h("div", { className: "card" },
+      h("h1", {}, u.username, " ", h("span", { className: "dim" }, "#" + u.id + " · joined " + date(u.created) + (u.has_password ? "" : " · no password") + " · " + sessions + " active sign-ins")),
+      h("label", {}, "Bio"), bio, h("label", {}, "Email"), email, h("label", {}, "Supporter ", sup),
+      h("div", { className: "row2" }, h("button", { on: { click: () => run(async () => { await api("PATCH", "/users/" + id, { bio: bio.value, email: email.value, supporter: sup.checked }); open(id); load(); }, "Saved") } }, "Save"),
+        act("Sign out everywhere", "/logout", "Signed out"), u.avatar_v ? act("Remove picture", "/remove-avatar", "Picture removed") : null, u.discord_id ? act("Unlink Discord (" + u.discord_name + ")", "/unlink-discord", "Unlinked") : null, act("Delete account", "", "Deleted", true)),
+      pls.length ? h("div", { className: "dim" }, "Playlists: " + pls.map((x) => x.name + (x.hidden ? " (hidden)" : "") + " [" + x.id + "]").join(", ")) : null));
+    detail.scrollIntoView();
+  });
+  q.addEventListener("input", () => { clearTimeout(q.t); q.t = setTimeout(load, 250); });
+  box.append(q, detail, list); load();
+}
+function playlists(box) {
+  const all = h("input", { type: "checkbox", style: "width:auto" }), list = h("div");
+  const load = () => run(async () => {
+    const { playlists } = await api("GET", "/playlists" + (all.checked ? "?all=1" : ""));
+    const act = (p, label, path, method = "POST", bad) => h("button", { className: bad ? "bad" : "", on: { click: () => { if (bad && !confirm("Delete \\"" + p.name + "\\" by " + p.username + "?")) return; run(async () => { await api(method, "/playlists/" + p.id + path); load(); }); } } }, label);
+    const card = (p) => h("div", { className: "card" }, h("b", {}, p.name), " ", h("span", { className: "dim" }, "by " + p.username + " · " + p.count + " songs · " + p.reports + " reports" + (p.hidden ? " · HIDDEN" : "") + " · " + p.id),
+      p.reasons ? h("div", { className: "dim" }, p.reasons) : null,
+      h("div", { className: "row2" }, act(p, p.hidden ? "Unhide" : "Hide", p.hidden ? "/unhide" : "/hide"), p.reports ? act(p, "Clear reports", "/clear-reports") : null, act(p, "Delete", "", "DELETE", true)));
+    list.replaceChildren(...(playlists.length ? playlists.map(card) : [h("p", { className: "dim" }, "Nothing reported or hidden.")]));
+  });
+  all.addEventListener("change", load);
+  box.append(h("label", {}, "Show all playlists ", all), list); load();
+}
+function fixes(box, kind) {
+  const fields = kind === "song" ? [["id", "Song id or Deezer link (dz:3135556)"], ["duration", "Real length, seconds"], ["video", "YouTube link or video id"], ["note", "Note"]] : [["artist", "Deezer artist number"], ["item", "track:N, album:N or *"], ["action", "add, hide or notidal"], ["note", "Note"]];
+  const inputs = Object.fromEntries(fields.map(([k, p]) => [k, h("input", { placeholder: p })])), list = h("div");
+  const load = () => run(async () => {
+    const { rows } = await api("GET", "/fixes/" + kind);
+    list.replaceChildren(h("table", {}, h("tr", {}, fields.map(([k]) => h("th", {}, k)), h("th")), rows.map((r) => h("tr", { className: "row", on: { click: () => fields.forEach(([k]) => (inputs[k].value = r[k] ?? "")) } },
+      fields.map(([k]) => h("td", {}, r[k] ?? "")),
+      h("td", {}, h("button", { className: "bad", on: { click: (e) => { e.stopPropagation(); if (!confirm("Delete this fix?")) return; const keys = kind === "song" ? ["id"] : ["artist", "item"]; run(async () => { await api("DELETE", "/fixes/" + kind + "?" + new URLSearchParams(Object.fromEntries(keys.map((k) => [k, r[k]])))); load(); }); } } }, "✕"))))));
+  });
+  box.append(h("div", { className: "card" }, fields.map(([k, p]) => [h("label", {}, p), inputs[k]]), h("div", { className: "row2" }, h("button", { on: { click: () => run(async () => { await api("PUT", "/fixes/" + kind, Object.fromEntries(fields.map(([k]) => [k, inputs[k].value]))); load(); }, "Saved") } }, "Add / update")), h("div", { className: "dim" }, "Tap a row to edit it.")), list);
+  load();
+}
+render();
+</script>`;

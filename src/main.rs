@@ -21,6 +21,7 @@ mod import;
 mod itunes;
 mod local;
 mod lyrics;
+mod media;
 mod net;
 mod perf;
 mod radio;
