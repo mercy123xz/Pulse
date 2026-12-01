@@ -377,6 +377,55 @@ r = await call("GET", "/fixes"); ok(r.status === 200 && Object.keys(r.data.fixes
   s = await start(); env.DB.raw.prepare("UPDATE oauth SET created = created - 700").run(); r = await poll(s); ok(r.data.status === "expired", "10 minutes and it's over");
   globalThis.fetch = realFetch; delete env.DISCORD_CLIENT_ID; delete env.DISCORD_CLIENT_SECRET;
 }
+
+// admin page: off without ADMIN_TOKEN, token + same-origin only, and a delete that leaves nothing behind
+{
+  const aenv = { ...env, ADMIN_TOKEN: "s3cret-token" };
+  const acall = async (method, path, body, { token = "s3cret-token", origin, ipAddr = "8.8.8.8" } = {}) => {
+    const headers = { "CF-Connecting-IP": ipAddr };
+    if (token) headers.Authorization = "Bearer " + token;
+    if (origin) headers.Origin = origin;
+    const res = await worker.fetch(new Request("https://acc.example" + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), aenv);
+    return { status: res.status, headers: res.headers, text: await res.text() };
+  };
+  const aj = async (...a) => { const x = await acall(...a); return { status: x.status, data: JSON.parse(x.text) }; };
+  r = await call("GET", "/admin"); ok(r.status === 404, "no /admin without ADMIN_TOKEN");
+  let page = await acall("GET", "/admin", undefined, { token: "" });
+  ok(page.status === 200 && /text\/html/.test(page.headers.get("Content-Type")) && /nonce-[0-9a-f]{32}/.test(page.headers.get("Content-Security-Policy")) && !page.text.includes("NONCE") && !page.text.includes("s3cret"), "page served with a nonce CSP and no secrets");
+  r = await aj("GET", "/admin/api/users", undefined, { token: "" }); ok(r.status === 401, "no token");
+  r = await aj("GET", "/admin/api/users", undefined, { token: "wrong" }); ok(r.status === 401, "wrong token");
+  r = await aj("GET", "/admin/api/users", undefined, { origin: "https://evil.example" }); ok(r.status === 403, "another website refused");
+  for (let i = 0; i < 10; i++) await acall("GET", "/admin/api/users", undefined, { token: "wrong", ipAddr: "9.9.9.9" });
+  r = await aj("GET", "/admin/api/users", undefined, { ipAddr: "9.9.9.9" }); ok(r.status === 429, "guessing is rate limited, even with the right token after");
+  // a victim account with everything attached
+  ip = "10.20.30.40";
+  r = await call("POST", "/signup", { username: "victim", password: "correct horse", email: "victim@example.com" }); ok(r.status === 201, "victim signup " + JSON.stringify(r.data)); const vtok = r.data.token;
+  r = await call("POST", "/playlists", { name: "Mine", tracks }, { token: vtok }); const vpid = r.data.id;
+  const vid = (await env.DB.prepare("SELECT id FROM users WHERE username = 'victim'").first()).id;
+  await call("POST", "/report", { playlist: vpid, reason: "spam" });
+  await env.DB.prepare("INSERT INTO oauth (state, challenge, kind, user_id, back, found_user, created) VALUES ('st1', 'c', 'login', NULL, 'b', ?, 1)").bind(vid).run();
+  await env.DB.prepare("INSERT INTO avatars (user_id, type, data, updated) VALUES (?, 'image/png', 'x', 1)").bind(vid).run();
+  r = await aj("GET", "/admin/api/users?q=VICT"); ok(r.status === 200 && r.data.users.some((u) => u.username === "victim"), "search finds the account");
+  r = await aj("GET", "/admin/api/users?q=%25"); ok(r.status === 200 && r.data.users.length === 0, "% is not a wildcard");
+  r = await aj("GET", "/admin/api/users/" + vid); ok(r.status === 200 && r.data.playlists.length === 1 && r.data.sessions === 1 && !/pass_|salt/.test(JSON.stringify(r.data)), "detail has no password data");
+  r = await aj("PATCH", "/admin/api/users/" + vid, { bio: "hi", supporter: true, email: "New@Example.com" }); ok(r.status === 200, "edit");
+  r = await aj("GET", "/admin/api/users/" + vid); ok(r.data.user.bio === "hi" && r.data.user.supporter === 1 && r.data.user.email === "new@example.com", "edit saved, email lowercased");
+  r = await aj("PATCH", "/admin/api/users/" + vid, { email: "oldapp@nowhere" }); ok(r.status === 400, "bad email refused");
+  r = await aj("POST", "/admin/api/users/" + vid + "/logout"); r = await call("GET", "/me", undefined, { token: vtok }); ok(r.status === 401, "signed out everywhere");
+  r = await aj("POST", "/admin/api/playlists/" + vpid + "/hide"); r = await aj("GET", "/admin/api/playlists"); ok(r.data.playlists.some((p) => p.id === vpid && p.hidden === 1 && p.reports === 1), "reported playlist listed and hidden");
+  r = await aj("DELETE", "/admin/api/users/" + vid);
+  for (const [t, col] of [["users", "id"], ["playlists", "user_id"], ["sessions", "user_id"], ["avatars", "user_id"], ["oauth", "found_user"]]) ok(!(await env.DB.prepare(`SELECT 1 FROM ${t} WHERE ${col} = ?`).bind(vid).first()), `${t} cleaned up`);
+  ok(!(await env.DB.prepare("SELECT 1 FROM reports WHERE playlist_id = ?").bind(vpid).first()), "reports cleaned up");
+  r = await aj("PUT", "/admin/api/fixes/song", { id: "dz:1", duration: "215", video: "abcdefghijk", note: "x" }); ok(r.status === 200, "song fix saved");
+  r = await aj("PUT", "/admin/api/fixes/song", { id: "dz:2" }); ok(r.status === 400, "empty song fix refused");
+  r = await aj("PUT", "/admin/api/fixes/song", { id: "https://www.deezer.com/en/track/548583512", duration: 119, video: "https://www.youtube.com/watch?v=pviRDbSj9dM&t=3s" }); ok(r.status === 200, "links accepted");
+  r = await aj("GET", "/admin/api/fixes/song"); ok(r.data.rows.some((x) => x.id === "dz:548583512" && x.video === "pviRDbSj9dM"), "links turned into the id and the video id");
+  r = await aj("PUT", "/admin/api/fixes/artist", { artist: "123", item: "track:9", action: "hide" }); ok(r.status === 200, "artist fix saved");
+  r = await aj("PUT", "/admin/api/fixes/artist", { artist: "123", item: "track:9", action: "nope" }); ok(r.status === 400, "bad action");
+  r = await aj("GET", "/admin/api/fixes/song"); ok(r.data.rows.find((x) => x.id === "dz:1")?.duration === 215, "song fix listed");
+  r = await aj("DELETE", "/admin/api/fixes/artist?artist=123&item=track:9"); r = await aj("GET", "/admin/api/fixes/artist"); ok(!r.data.rows.some((x) => x.artist === "123" && x.item === "track:9"), "artist fix deleted");
+  ip = "1.1.1.1";
+}
 // junk
 r = await worker.fetch(new Request("https://acc.example/signup", { method: "POST", body: "{nope" }), env); ok(r.status === 400, "bad json");
 r = await call("GET", "/nothing"); ok(r.status === 404, "404");

@@ -994,6 +994,8 @@ pub struct App {
     advance_when_autoplay_arrives: bool,
     /// Songs added by autoplay (shown under their own heading in the queue).
     pub autoplay_ids: HashSet<String>,
+    /// Windows' media keys and now-playing card.
+    pub media: crate::media::Media,
     /// The song you picked that autoplay is playing songs like.
     pub radio_seed: Option<Track>,
     /// Its songs not queued yet: they go in a few at a time, so the queue stays short and a
@@ -1220,6 +1222,7 @@ impl App {
             autoplay_for: None,
             advance_when_autoplay_arrives: false,
             autoplay_ids: HashSet::new(),
+            media: Default::default(),
             radio_seed: None,
             radio_pool: VecDeque::new(),
             toast: None,
@@ -4169,6 +4172,7 @@ impl eframe::App for App {
         }
         // The title bar in the theme's colours (Windows draws it white otherwise).
         crate::titlebar::match_theme(frame, &ctx);
+        crate::media::sync(self, frame, &ctx);
         // Developer check: PULSE_DEBUG_REPAINT=1 prints what asked for each redraw.
         static DEBUG_REPAINT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *DEBUG_REPAINT.get_or_init(|| std::env::var_os("PULSE_DEBUG_REPAINT").is_some()) {

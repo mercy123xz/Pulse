@@ -44,6 +44,8 @@ eframe = { version = "0.36", default-features = false, features = ["wgpu"] }
 rfd = "0.18.0"
 # The window handle, to paint Windows' title bar in the theme's colours (titlebar.rs).
 raw-window-handle = "0.6"
+# Windows' media keys and now-playing card (media.rs).
+souvlaki = "0.9"
 
 # egui-wgpu with one addition (patches/egui-wgpu/src/winit.rs, marked PULSE PATCH): in software
 # drawing, a frame identical to the one on screen is not rendered again.
