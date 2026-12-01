@@ -200,7 +200,7 @@ fn call(method: &str, path: &str, body: Option<Value>, signed_in: bool) -> Resul
     };
     let mut resp = result.map_err(crate::net::friendly_error)?;
     let status = resp.status().as_u16();
-    let text = resp.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(|e| format!("Couldn't read the reply ({e})"))?;
+    let text = resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string().map_err(|e| format!("Couldn't read the reply ({e})"))?;
     let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
     if (200..300).contains(&status) {
         return Ok(v);
@@ -576,6 +576,11 @@ pub fn discord_disconnect(password: &str) -> Result<(), String> {
 /// Songs that can be published: not the ones on your computer (their ids hold file paths).
 pub fn shareable(tracks: &[Track]) -> Vec<&Track> {
     tracks.iter().filter(|t| !crate::local::is_local(&t.id)).collect()
+}
+
+/// Sends this PC's library changes and gets the account's (see sync.rs).
+pub fn sync_library(since: u64, changes: Vec<Value>) -> Result<Value, String> {
+    call("POST", "/me/library", Some(json!({ "since": since, "changes": changes })), true)
 }
 
 /// Publishes a playlist; returns its public id.

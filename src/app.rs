@@ -177,6 +177,9 @@ pub enum Repeat {
     One,
 }
 
+/// What a library sync sent (see sync.rs), and the server's reply.
+type LibraryReply = (HashMap<String, (Option<u64>, u64)>, Result<serde_json::Value, String>);
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LocalPlaylist {
     pub name: String,
@@ -193,6 +196,9 @@ pub struct LocalPlaylist {
     /// What was last sent there (see `LocalPlaylist::fingerprint`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub published: u64,
+    /// Its id in your synced library (see sync.rs), the same on every device.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sync_id: String,
 }
 
 fn is_zero_u64(n: &u64) -> bool {
@@ -395,6 +401,8 @@ pub struct Saved {
     pub downloads: HashMap<String, std::path::PathBuf>,
     /// When each liked song was liked (song id → Unix time).
     pub liked_added: HashMap<String, u64>,
+    /// Likes and playlists synced with your account (see sync.rs).
+    pub library_sync: crate::sync::State,
     /// Genres of albums looked up so far (album id → genres), so it happens once.
     pub album_genres: HashMap<String, Vec<String>>,
     /// YouTube view counts: song id → (views, when looked up).
@@ -464,6 +472,7 @@ impl Default for Saved {
             settings: crate::settings::Settings::default(),
             downloads: HashMap::new(),
             liked_added: HashMap::new(),
+            library_sync: Default::default(),
             album_genres: HashMap::new(),
             views: HashMap::new(),
             played_artists: vec![],
@@ -1069,6 +1078,10 @@ pub struct App {
     /// Public playlists being sent again (their ids), and when public ones were last checked.
     syncing: HashSet<String>,
     synced_at: f64,
+    /// Your library syncing with your account: the request running, when to check next, when last asked.
+    library_rx: Option<Receiver<LibraryReply>>,
+    library_next: f64,
+    library_pulled: f64,
     /// What other people search for, by what was typed (filled in the background).
     pub popular_searches: HashMap<String, Vec<String>>,
     popular_rx: Option<(String, Receiver<Vec<String>>)>,
@@ -1261,6 +1274,9 @@ impl App {
             account_busy: 0,
             syncing: HashSet::new(),
             synced_at: 0.0,
+            library_rx: None,
+            library_next: 0.0,
+            library_pulled: f64::MIN,
             popular_rx: None,
             cache_used: HashMap::new(),
             song_tracks: HashMap::new(),
@@ -1799,6 +1815,7 @@ impl App {
         self.receive_popular_searches();
         self.receive_account(ctx);
         self.sync_public_playlists(ctx);
+        self.sync_library(ctx);
         self.receive_import(ctx);
         self.receive_rematches();
         self.run_featured(ctx);
@@ -3385,6 +3402,128 @@ impl App {
         }
     }
 
+    /// Likes and playlists synced with your account (see sync.rs): what changed here goes up
+    /// a few seconds later, and what changed on your other devices comes down every two minutes.
+    fn sync_library(&mut self, ctx: &egui::Context) {
+        let t = ctx.input(|i| i.time);
+        if let Some(rx) = &self.library_rx {
+            match rx.try_recv() {
+                Ok((sent, Ok(reply))) => {
+                    self.library_rx = None;
+                    let rows = crate::sync::received(&mut self.saved.library_sync, &sent, &reply);
+                    for (key, value) in &rows {
+                        self.apply_synced(key, value.as_ref(), ctx);
+                    }
+                    // What's here now is what the server has.
+                    let now = crate::sync::current(&self.saved.liked, &self.saved.playlists);
+                    for (key, _) in &rows {
+                        match now.get(key) {
+                            Some(f) => self.saved.library_sync.known.insert(key.clone(), *f),
+                            None => self.saved.library_sync.known.remove(key),
+                        };
+                    }
+                    self.save_now = true;
+                    // A big library goes up in parts: the next part right away.
+                    self.library_next = if self.saved.library_sync.pending.is_empty() { t + 5.0 } else { 0.0 };
+                }
+                Ok((_, Err(_))) => {
+                    // Offline or the server is busy: try again in a minute (nothing is lost).
+                    self.library_rx = None;
+                    self.library_next = t + 60.0;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.library_rx = None,
+            }
+        }
+        if t < self.library_next {
+            return;
+        }
+        self.library_next = t + 5.0;
+        let Some(session) = crate::account::session() else { return };
+        let state = &mut self.saved.library_sync;
+        if state.user != session.username {
+            // Signed in to an account this library hasn't synced with: everything here joins it.
+            *state = crate::sync::State { user: session.username.clone(), ..Default::default() };
+        }
+        for p in self.saved.playlists.iter_mut().filter(|p| p.sync_id.is_empty()) {
+            p.sync_id = format!("{:016x}", rand::random::<u64>());
+            self.save_now = true;
+        }
+        let now = crate::sync::current(&self.saved.liked, &self.saved.playlists);
+        let state = &mut self.saved.library_sync;
+        crate::sync::notice(state, &now, crate::crash::now() * 1000);
+        if state.pending.is_empty() && state.since != 0 && t - self.library_pulled < 120.0 {
+            return;
+        }
+        self.library_pulled = t;
+        let out = crate::sync::outgoing(state, &self.saved.liked, &self.saved.liked_added, &self.saved.playlists, &now);
+        let (tx, rx) = channel();
+        self.library_rx = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((out.sent, crate::account::sync_library(out.since, out.changes)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// A like or playlist that changed on another device.
+    fn apply_synced(&mut self, key: &str, value: Option<&serde_json::Value>, ctx: &egui::Context) {
+        use serde_json::Value;
+        if let Some(id) = key.strip_prefix("like:") {
+            match value {
+                None => {
+                    if self.liked_ids.remove(id) {
+                        self.saved.liked.retain(|x| x.id != id);
+                        self.saved.liked_added.remove(id);
+                        self.liked_snapshot.invalidate();
+                    }
+                }
+                Some(v) => {
+                    let Some(t) = v.get("song").and_then(|s| serde_json::from_value::<Track>(s.clone()).ok()).filter(|t| t.id == id) else { return };
+                    if self.liked_ids.contains(id) {
+                        return;
+                    }
+                    // In its place: newest likes first.
+                    let added = v.get("added").and_then(Value::as_u64).filter(|a| *a > 0).unwrap_or_else(now_unix);
+                    let at = self.saved.liked.iter().position(|x| self.saved.liked_added.get(&x.id).copied().unwrap_or(0) < added).unwrap_or(self.saved.liked.len());
+                    self.liked_ids.insert(t.id.clone());
+                    self.saved.liked_added.insert(t.id.clone(), added);
+                    self.saved.liked.insert(at, t);
+                    self.liked_snapshot.invalidate();
+                }
+            }
+            return;
+        }
+        let Some(id) = key.strip_prefix("list:") else { return };
+        let idx = self.saved.playlists.iter().position(|p| p.sync_id == id);
+        let Some(v) = value else {
+            if let Some(i) = idx {
+                self.delete_playlist(i, ctx);
+            }
+            return;
+        };
+        let tracks: Vec<Track> = v.get("tracks").and_then(|t| serde_json::from_value(t.clone()).ok()).unwrap_or_default();
+        let name = v.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()).unwrap_or("My playlist").to_string();
+        let now = now_unix();
+        match idx {
+            Some(i) => {
+                let p = &mut self.saved.playlists[i];
+                // Songs from this PC's Music folder never leave it: they stay at the end.
+                let local: Vec<Track> = p.tracks.iter().filter(|t| crate::local::is_local(&t.id)).cloned().collect();
+                for t in &tracks {
+                    p.added.entry(t.id.clone()).or_insert(now);
+                }
+                p.tracks = tracks;
+                p.tracks.extend(local);
+                p.name = name;
+            }
+            None => {
+                let added = tracks.iter().map(|t| (t.id.clone(), now)).collect();
+                self.saved.playlists.push(LocalPlaylist { name, tracks, added, sync_id: id.to_string(), ..Default::default() });
+            }
+        }
+    }
+
     /// Opens a pasted Pulse playlist or profile link. False if it isn't one.
     pub fn open_link(&mut self, text: &str, ctx: &egui::Context) -> bool {
         match crate::account::read_link(text) {
@@ -3405,7 +3544,7 @@ impl App {
             n += 1;
         }
         let added = p.tracks.iter().map(|t| (t.id.clone(), now)).collect();
-        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: p.tracks.clone(), cover: None, added, public_id: None, published: 0 });
+        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: p.tracks.clone(), cover: None, added, ..Default::default() });
         self.save_now = true;
         self.toast(&format!("{} “{name}”", crate::i18n::tr("Saved a copy:")), ctx);
     }
