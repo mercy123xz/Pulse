@@ -27,7 +27,7 @@ data class PublicList(val id: String, val name: String, val owner: String, val c
  */
 object Account {
     private const val BASE = "https://pulse-accounts.y0hyotuube.workers.dev"
-    const val SITE = "https://mercy123xz.github.io/Pulse/"
+    const val SITE = "https://listen2pulse.pages.dev/"
     private lateinit var prefs: android.content.SharedPreferences
 
     /** Signed in as (null when signed out). */
@@ -82,8 +82,9 @@ object Account {
         keep(t, user?.optString("username").orEmpty(), user?.optString("email").orEmpty())
     }
 
-    fun signUp(user: String, mail: String, password: String) =
-        signedInAs(call("POST", "/signup", JSONObject().put("username", user.trim()).put("email", mail.trim()).put("password", password)))
+    /** `birthdate`: "YYYY-MM-DD". The server only checks it (13 or older) and never stores it. */
+    fun signUp(user: String, mail: String, password: String, birthdate: String) =
+        signedInAs(call("POST", "/signup", JSONObject().put("username", user.trim()).put("email", mail.trim()).put("password", password).put("birthdate", birthdate)))
 
     /** `who`: your username or email address. */
     fun signIn(who: String, password: String) = signedInAs(call("POST", "/login", JSONObject().put("username", who.trim()).put("password", password)))
@@ -199,13 +200,16 @@ object Account {
         return at > 0 && !t.contains(' ') && t.indexOf('@', at + 1) < 0 && t.substring(at + 1).split('.').let { p -> p.size >= 2 && p.all { it.isNotEmpty() } }
     }
 
+    /** Every address Pulse's site has lived at, so old shared links still open. */
+    private val LINK_HOSTS = listOf("listen2pulse.pages.dev", "listen2pulse.run.place", "pulse-player-a4c.pages.dev", "listen2pulse.github.io", "mercy123xz.github.io", "pulse.is-a.software")
+
     fun playlistLink(id: String) = "${SITE}p.html?id=$id"
     fun profileLink(name: String) = "${SITE}u.html?name=$name"
 
     /** What a pasted Pulse link points at: a playlist id or a username. */
     fun readLink(text: String): Pair<String, String>? {
         val t = text.trim()
-        if (!t.contains("/Pulse/") && !t.contains("pulse.is-a.software")) return null
+        if (LINK_HOSTS.none { t.contains("//$it/") || t.contains("//www.$it/") }) return null
         val query = t.substringAfter('?', "").substringBefore('#')
         for (pair in query.split('&')) {
             val k = pair.substringBefore('=')

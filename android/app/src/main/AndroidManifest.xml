@@ -30,8 +30,17 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="mercy123xz.github.io" android:pathPrefix="/Pulse/p.html" />
-                <data android:scheme="https" android:host="mercy123xz.github.io" android:pathPrefix="/Pulse/u.html" />
+                <!-- Android combines these: every host with every path. -->
+                <data android:scheme="https" />
+                <data android:host="listen2pulse.pages.dev" />
+                <data android:host="www.listen2pulse.run.place" />
+                <data android:host="pulse-player-a4c.pages.dev" />
+                <data android:host="listen2pulse.github.io" />
+                <data android:host="mercy123xz.github.io" />
+                <data android:pathPrefix="/p.html" />
+                <data android:pathPrefix="/u.html" />
+                <data android:pathPrefix="/Pulse/p.html" />
+                <data android:pathPrefix="/Pulse/u.html" />
             </intent-filter>
             <!-- "Share" from YouTube, Spotify or SoundCloud: import that playlist. -->
             <intent-filter>

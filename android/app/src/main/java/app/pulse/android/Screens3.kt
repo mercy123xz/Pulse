@@ -123,6 +123,7 @@ private fun SignIn() {
     var mail by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    var birth by remember { mutableStateOf("") }
     val job = rememberJob()
     val scope = rememberCoroutineScope()
     fun run(work: () -> Unit, then: () -> Unit = {}) {
@@ -155,6 +156,7 @@ private fun SignIn() {
                     Field("Username", who, { who = it.lowercase().filter { c -> c.isLetterOrDigit() || c == '_' || c == '.' }.take(20) })
                     Field("Email (for password resets)", mail, { mail = it }, keyboard = KeyboardType.Email)
                     Field("Password (at least 8 characters)", password, { password = it }, password = true)
+                    Field("Birthday (YYYY-MM-DD)", birth, { birth = it.filter { c -> c.isDigit() || c == '-' }.take(10) }, keyboard = KeyboardType.Number)
                 }
                 "forgot" -> Field("Username or email", who, { who = it })
                 "reset" -> {
@@ -174,7 +176,8 @@ private fun SignIn() {
                             who.length < 3 -> job.error = "Usernames are 3 to 20 characters."
                             !Account.validEmail(mail) -> job.error = "That email address doesn't look right."
                             password.length < 8 -> job.error = "Passwords need at least 8 characters."
-                            else -> run({ Account.signUp(who, mail, password) })
+                            !Regex("""\d{4}-\d{2}-\d{2}""").matches(birth) -> job.error = "Enter your birthday like 2008-05-31."
+                            else -> run({ Account.signUp(who, mail, password, birth) })
                         }
                     }
                     "forgot" -> Pill("Send code") { run({ job.info = null; val m = Account.resetStart(who); job.info = m }) { mode = "reset" } }

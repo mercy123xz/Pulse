@@ -618,8 +618,8 @@ fun SettingsPage() {
                     color = P.muted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
                 Row(Modifier.padding(horizontal = 8.dp)) {
-                    TextButton(onClick = { uri.openUri("https://mercy123xz.github.io/Pulse/") }) { Text("Website", color = P.accentText) }
-                    TextButton(onClick = { uri.openUri("https://mercy123xz.github.io/Pulse/privacy/") }) { Text("Privacy Policy", color = P.accentText) }
+                    TextButton(onClick = { uri.openUri(Account.SITE) }) { Text("Website", color = P.accentText) }
+                    TextButton(onClick = { uri.openUri(Account.SITE + "privacy/") }) { Text("Privacy Policy", color = P.accentText) }
                 }
                 Spacer(Modifier.height(24.dp))
             }
