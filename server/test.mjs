@@ -377,6 +377,25 @@ r = await call("GET", "/fixes"); ok(r.status === 200 && Object.keys(r.data.fixes
   s = await start(); env.DB.raw.prepare("UPDATE oauth SET created = created - 700").run(); r = await poll(s); ok(r.data.status === "expired", "10 minutes and it's over");
   globalThis.fetch = realFetch; delete env.DISCORD_CLIENT_ID; delete env.DISCORD_CLIENT_SECRET;
 }
+// admin: only with a long ADMIN_TOKEN, wrong tries are limited, no other website gets in
+{
+  const saved = ip; ip = "9.9.9.9";
+  const long = "a".repeat(32);
+  r = await call("GET", "/admin/api/users?q=", undefined, { token: long }); ok(r.status === 404, "no ADMIN_TOKEN: no admin");
+  env.ADMIN_TOKEN = "hunter2";
+  r = await call("GET", "/admin/api/users?q=", undefined, { token: "hunter2" }); ok(r.status === 503 && /32/.test(r.data.error), "a short ADMIN_TOKEN is refused, even when typed right");
+  env.ADMIN_TOKEN = long;
+  r = await call("GET", "/admin/api/users?q="); ok(r.status === 401, "no token");
+  r = await call("GET", "/admin/api/users?q=", undefined, { token: long, origin: "https://evil.example" }); ok(r.status === 403, "no other website");
+  r = await call("GET", "/admin/api/users?q=", undefined, { token: long }); ok(r.status === 200 && Array.isArray(r.data.users) && !/pass_hash|pass_salt/.test(JSON.stringify(r.data)), "right token; no password data");
+  const page = await worker.fetch(new Request("https://acc.example/admin", { headers: { "CF-Connecting-IP": ip } }), env);
+  const csp = page.headers.get("Content-Security-Policy") || "";
+  ok(page.status === 200 && /script-src 'nonce-[0-9a-f]{32}'/.test(csp) && /frame-ancestors 'none'/.test(csp) && !/script-src[^;]*unsafe/.test(csp), "the page only runs its own script, and can't be framed");
+  for (let i = 0; i < 9; i++) { r = await call("GET", "/admin/api/users?q=", undefined, { token: "wrong" + i }); /* 9 + the earlier no-token try = 10 */ ok(r.status === 401, "wrong token " + i); }
+  r = await call("GET", "/admin/api/users?q=", undefined, { token: "wrong" }); ok(r.status === 429, "after 10 wrong tries (incl. no token): locked");
+  r = await call("GET", "/admin/api/users?q=", undefined, { token: long }); ok(r.status === 429, "locked even for the right token");
+  delete env.ADMIN_TOKEN; ip = saved;
+}
 // junk
 r = await worker.fetch(new Request("https://acc.example/signup", { method: "POST", body: "{nope" }), env); ok(r.status === 400, "bad json");
 r = await call("GET", "/nothing"); ok(r.status === 404, "404");

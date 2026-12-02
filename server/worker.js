@@ -43,7 +43,9 @@ const RESERVED = new Set([
 ]);
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, exec) {
+    const adminUrl = new URL(request.url);
+    if (adminUrl.pathname === "/admin" || adminUrl.pathname.startsWith("/admin/")) return admin(request, env, adminUrl);
     const origin = request.headers.get("Origin") || "";
     // DEV_ORIGIN: a local copy of the website, for testing (server/serve.mjs sets it).
     const allowed = env.DEV_ORIGIN ? [...ALLOWED_ORIGINS, env.DEV_ORIGIN] : ALLOWED_ORIGINS;
@@ -66,7 +68,7 @@ export default {
     try {
       const url = new URL(request.url);
       const ip = request.headers.get("CF-Connecting-IP") || "unknown";
-      const ctx = { env, request, ip, reply, cors, web: !!origin, now: Math.floor(Date.now() / 1000) };
+      const ctx = { env, request, ip, reply, cors, web: !!origin, later: (p) => exec?.waitUntil?.(p), now: Math.floor(Date.now() / 1000) };
       return await route(ctx, request.method, url.pathname.replace(/\/+$/, "") || "/");
     } catch (e) {
       if (e instanceof Reply) return reply(e.status, { error: e.message });
@@ -203,7 +205,7 @@ async function sendMail(env, to, subject, text, html, params = {}) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         service_id: env.EMAILJS_SERVICE_ID,
-        template_id: env.EMAILJS_TEMPLATE_ID,
+        template_id: params.template || env.EMAILJS_TEMPLATE_ID,
         user_id: env.EMAILJS_PUBLIC_KEY,
         accessToken: env.EMAILJS_PRIVATE_KEY,
         // "to_email" is ours; "email" is what EmailJS's ready-made templates use.
@@ -387,6 +389,7 @@ async function signup(c) {
   const id = res.meta?.last_row_id;
   const supporter = await earlySupporter(c, id);
   const token = await newSession(c, id);
+  if (email) welcome(c, username, email);
   return c.reply(201, { token, user: { username, bio: "", created: c.now, email: email || "", supporter, avatar: null, has_password: true, discord: null } });
 }
 
@@ -395,6 +398,18 @@ async function signup(c) {
 async function earlySupporter(c, id) {
   const early = await c.env.DB.prepare("UPDATE users SET supporter = 1 WHERE id = ? AND (SELECT COUNT(*) FROM users) <= ?").bind(id, EARLY_SUPPORTERS).run();
   return (early.meta?.changes || 0) > 0;
+}
+
+// A welcome email after sign-up. It's sent after the reply, so a slow or failed email never
+// stops the sign-up. With EmailJS it needs its own template (EMAILJS_WELCOME_TEMPLATE_ID).
+function welcome(c, username, email) {
+  if (!mailReady(c.env) || (emailjsReady(c.env) && !c.env.EMAILJS_WELCOME_TEMPLATE_ID)) return;
+  const text = `Hey ${username}, welcome to Pulse!\n\nYour account is set up. You can now make public playlists, share them with a link, and set up your profile.\n\nhttps://listen2pulse.github.io/account/`;
+  const html = `<p>Hey ${username}, welcome to Pulse!</p><p>Your account is set up. You can now make public playlists, share them with a link, and set up your profile.</p><p><a href="https://listen2pulse.github.io/account/">Go to your account</a></p>`;
+  const sent = Promise.resolve()
+    .then(() => sendMail(c.env, email, `Welcome to Pulse, ${username}`, text, html, { name: username, username, template: c.env.EMAILJS_WELCOME_TEMPLATE_ID }))
+    .catch((e) => console.error("welcome", e.message));
+  c.later(sent);
 }
 
 async function login(c) {
@@ -705,6 +720,7 @@ async function authFinish(c) {
   await oauthDone(c, row);
   const supporter = await earlySupporter(c, id);
   const token = await newSession(c, id);
+  welcome(c, username, email);
   return c.reply(201, { token, user: { username, bio: "", created: c.now, email, supporter, avatar: null, has_password: true, discord: row.discord_name } });
 }
 
@@ -727,16 +743,7 @@ async function deleteMe(c) {
     // Made with Discord, no password yet: typing the username is the check.
     if (str(b.confirm, 40).toLowerCase() !== u.username) fail(401, "Type your username to confirm.");
   } else if (!sameText(await hashPassword(String(b.password || "").slice(0, 200), row.pass_salt), row.pass_hash)) fail(401, "That password is wrong.");
-  const db = c.env.DB;
-  await db.batch([
-    db.prepare("DELETE FROM oauth WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM reports WHERE playlist_id IN (SELECT id FROM playlists WHERE user_id = ?)").bind(u.id),
-    db.prepare("DELETE FROM playlists WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM resets WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM avatars WHERE user_id = ?").bind(u.id),
-    db.prepare("DELETE FROM users WHERE id = ?").bind(u.id),
-  ]);
+  await deleteUser(c.env.DB, u.id);
   return c.reply(200, { ok: true });
 }
 
@@ -1136,3 +1143,295 @@ async function tidalArtistItems(env, id, kind, country, pages = 1) {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- admin
+
+// /admin: a page for the owner (delete or edit accounts, review reported playlists, edit the
+// song and artist fixes). It only exists when the secret ADMIN_TOKEN is set. Every call needs
+// that token in an Authorization header (so another website can't make the browser do
+// anything), wrong tries are rate limited, and changes are written to the Worker's logs.
+
+const FIXES = {
+  song: { table: "song_fixes", key: ["id"], cols: ["duration", "video", "note"] },
+  artist: { table: "artist_fixes", key: ["artist", "item"], cols: ["action", "note"] },
+};
+
+async function deleteUser(db, id) {
+  await db.batch([
+    db.prepare("DELETE FROM oauth WHERE user_id = ? OR found_user = ?").bind(id, id),
+    db.prepare("DELETE FROM reports WHERE playlist_id IN (SELECT id FROM playlists WHERE user_id = ?)").bind(id),
+    db.prepare("DELETE FROM playlists WHERE user_id = ?").bind(id),
+    db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id),
+    db.prepare("DELETE FROM resets WHERE user_id = ?").bind(id),
+    db.prepare("DELETE FROM avatars WHERE user_id = ?").bind(id),
+    db.prepare("DELETE FROM users WHERE id = ?").bind(id),
+  ]);
+}
+
+async function admin(request, env, url) {
+  const send = (status, data, type = "application/json", extra = {}) =>
+    new Response(type === "application/json" ? JSON.stringify(data) : data, {
+      status,
+      headers: { "Content-Type": type, "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "X-Content-Type-Options": "nosniff", ...extra },
+    });
+  if (!env.ADMIN_TOKEN) return send(404, { error: "Not found." });
+  // A short token could be guessed from many addresses at once: the page stays shut until it's long.
+  if (env.ADMIN_TOKEN.length < 32) return send(503, { error: "ADMIN_TOKEN must be at least 32 characters." });
+  const path = url.pathname.replace(/\/+$/, "");
+  if (path === "/admin") {
+    const nonce = randomHex(16);
+    const csp = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`;
+    return send(200, ADMIN_PAGE.replace("NONCE", nonce), "text/html;charset=utf-8", { "Content-Security-Policy": csp, "Referrer-Policy": "no-referrer" });
+  }
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== url.origin) return send(403, { error: "Not allowed from another website." });
+  const c = { env, request, reply: send, ip: request.headers.get("CF-Connecting-IP") || "unknown", now: Math.floor(Date.now() / 1000) };
+  try {
+    if (await overLimit(c, "admin", c.ip, 10, 900)) fail(429, "Too many wrong tokens. Wait 15 minutes.");
+    const token = (request.headers.get("Authorization") || "").replace(/^Bearer /, "");
+    if (!sameText(await sha256(token), await sha256(env.ADMIN_TOKEN))) {
+      await note(c, "admin", c.ip);
+      fail(401, "Wrong token.");
+    }
+    if (!path.startsWith("/admin/api/")) fail(404, "Not found.");
+    if (request.method !== "GET") console.log("admin", request.method, path);
+    return await adminRoute(c, request.method, path.slice("/admin/api".length));
+  } catch (e) {
+    if (e instanceof Reply) return send(e.status, { error: e.message });
+    console.error(e);
+    return send(500, { error: "Something went wrong on the server." });
+  }
+}
+
+async function adminRoute(c, method, path) {
+  const db = c.env.DB;
+  const m = (re) => path.match(re);
+  const q = new URL(c.request.url).searchParams;
+  const b = method === "PUT" || method === "PATCH" ? await body(c) : {};
+  const ok = () => c.reply(200, { ok: true });
+  let p;
+  if (method === "GET" && path === "/users") {
+    const s = `%${(q.get("q") || "").trim().toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+    const rows = await db
+      .prepare("SELECT id, username, email, created, supporter, discord_name, (SELECT COUNT(*) FROM playlists WHERE user_id = users.id) AS playlists FROM users WHERE username LIKE ? ESCAPE '\\' OR lower(email) LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 50")
+      .bind(s, s)
+      .all();
+    return c.reply(200, { users: rows.results || [] });
+  }
+  if ((p = m(/^\/users\/(\d{1,9})$/))) {
+    const id = +p[1];
+    if (method === "GET") {
+      const u = await db.prepare("SELECT id, username, email, bio, created, supporter, avatar_v, discord_id, discord_name, pass_hash != '' AS has_password FROM users WHERE id = ?").bind(id).first();
+      if (!u) fail(404, "No such account.");
+      const lists = await db.prepare("SELECT id, name, count, hidden FROM playlists WHERE user_id = ? ORDER BY updated DESC").bind(id).all();
+      const s = await db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ? AND expires > ?").bind(id, c.now).first();
+      return c.reply(200, { user: u, playlists: lists.results || [], sessions: s?.n || 0 });
+    }
+    if (method === "PATCH") {
+      if (!(await db.prepare("SELECT 1 FROM users WHERE id = ?").bind(id).first())) fail(404, "No such account.");
+      if ("bio" in b) await db.prepare("UPDATE users SET bio = ? WHERE id = ?").bind(str(b.bio, 300), id).run();
+      if ("supporter" in b) await db.prepare("UPDATE users SET supporter = ? WHERE id = ?").bind(b.supporter ? 1 : 0, id).run();
+      if ("email" in b) {
+        const email = str(b.email, 300).toLowerCase();
+        if (email) {
+          checkEmail(email);
+          await emailFree(c, email, id);
+        }
+        await db.batch([db.prepare("UPDATE users SET email = ? WHERE id = ?").bind(email || null, id), db.prepare("DELETE FROM resets WHERE user_id = ?").bind(id)]);
+      }
+      return ok();
+    }
+    if (method === "DELETE") return (await deleteUser(db, id), ok());
+  }
+  if (method === "POST" && (p = m(/^\/users\/(\d{1,9})\/(logout|remove-avatar|unlink-discord)$/))) {
+    const id = +p[1];
+    if (p[2] === "logout") await db.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id).run();
+    else if (p[2] === "remove-avatar") await db.batch([db.prepare("DELETE FROM avatars WHERE user_id = ?").bind(id), db.prepare("UPDATE users SET avatar_v = 0 WHERE id = ?").bind(id)]);
+    else await db.prepare("UPDATE users SET discord_id = NULL, discord_name = NULL WHERE id = ?").bind(id).run();
+    return ok();
+  }
+  if (method === "GET" && path === "/playlists") {
+    const rows = await db
+      .prepare(
+        "SELECT p.id, p.name, p.count, p.hidden, p.updated, u.username, (SELECT COUNT(*) FROM reports r WHERE r.playlist_id = p.id) AS reports, (SELECT group_concat(reason, ' | ') FROM reports r WHERE r.playlist_id = p.id AND reason != '') AS reasons FROM playlists p JOIN users u ON u.id = p.user_id WHERE ? = 1 OR p.hidden = 1 OR reports > 0 ORDER BY reports DESC, p.updated DESC LIMIT 100"
+      )
+      .bind(q.get("all") ? 1 : 0)
+      .all();
+    return c.reply(200, { playlists: rows.results || [] });
+  }
+  if ((p = m(/^\/playlists\/([A-Za-z0-9]{10})(?:\/(hide|unhide|clear-reports))?$/))) {
+    if (method === "DELETE" && !p[2]) return (await db.batch([db.prepare("DELETE FROM reports WHERE playlist_id = ?").bind(p[1]), db.prepare("DELETE FROM playlists WHERE id = ?").bind(p[1])]), ok());
+    if (method === "POST" && p[2] === "clear-reports") return (await db.prepare("DELETE FROM reports WHERE playlist_id = ?").bind(p[1]).run(), ok());
+    if (method === "POST" && p[2]) return (await db.prepare("UPDATE playlists SET hidden = ? WHERE id = ?").bind(p[2] === "hide" ? 1 : 0, p[1]).run(), ok());
+  }
+  if ((p = m(/^\/fixes\/(song|artist)$/))) {
+    const f = FIXES[p[1]];
+    if (method === "GET") return c.reply(200, { rows: (await db.prepare(`SELECT * FROM ${f.table} ORDER BY ${f.key[0]} LIMIT 500`).all()).results || [] });
+    const v = method === "PUT" ? b : Object.fromEntries(q);
+    const row = {};
+    for (const k of f.key) row[k] = str(v[k], 80);
+    // A Deezer link or bare number becomes dz:<number>.
+    if (p[1] === "song") row.id = row.id.replace(/^\d+$/, "dz:$&").replace(/^.*deezer\.com\/(?:[a-z-]+\/)?track\/(\d+).*$/i, "dz:$1");
+    if (p[1] === "song" && !/^[a-z]+:[\w.-]{1,64}$/i.test(row.id)) fail(400, "Song id looks like dz:3135556 (or paste its Deezer link).");
+    if (p[1] === "artist" && !(/^\d{1,12}$/.test(row.artist) && /^(track:\d{1,12}|album:\d{1,12}|\*)$/.test(row.item))) fail(400, "Artist is a Deezer number; item is track:N, album:N or *.");
+    if (method === "DELETE") return (await db.prepare(`DELETE FROM ${f.table} WHERE ${f.key.map((k) => k + " = ?").join(" AND ")}`).bind(...f.key.map((k) => row[k])).run(), ok());
+    if (method === "PUT") {
+      if (p[1] === "song") {
+        const d = b.duration === "" || b.duration == null ? null : Number(b.duration);
+        // A YouTube link works too: its video id is the 11 characters after v= (or youtu.be/).
+        const raw = str(b.video, 200);
+        const video = (raw.match(/(?:[?&]v=|youtu\.be\/|\/(?:embed|shorts)\/)([\w-]{11})/) || [])[1] || raw || null;
+        if (d !== null && !(Number.isInteger(d) && d > 0 && d < 86400)) fail(400, "Duration is whole seconds.");
+        if (video && !/^[\w-]{6,20}$/.test(video)) fail(400, "That doesn't look like a YouTube video id.");
+        if (d === null && !video) fail(400, "Give a duration or a video.");
+        Object.assign(row, { duration: d, video, note: str(b.note, 200) || null });
+      } else {
+        if (!["add", "hide", "notidal"].includes(b.action)) fail(400, "Action is add, hide or notidal.");
+        Object.assign(row, { action: b.action, note: str(b.note, 200) || null });
+      }
+      const cols = Object.keys(row);
+      await db.prepare(`INSERT OR REPLACE INTO ${f.table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).bind(...cols.map((k) => row[k])).run();
+      return ok();
+    }
+  }
+  fail(404, "Not found.");
+}
+
+// The page. Everything from the database is put in with textContent, never as HTML, and
+// the Content-Security-Policy only allows this one script.
+const ADMIN_PAGE = `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta name=robots content=noindex><meta name=color-scheme content=dark><title>Pulse admin</title>
+<style>
+:root{color-scheme:dark;--bg:#0f0f0f;--s1:#161616;--s2:#1e1e1e;--line:rgba(255,255,255,.08);--line2:rgba(255,255,255,.14);--fg:#ededed;--mut:#9a9a9a;--acc:#7c3aed;--lav:#c4b5fd;--bad:#f87171;--h:36px}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
+h1,h2{margin:0;font-weight:600;letter-spacing:-.02em}h2{font-size:22px}a{color:var(--lav)}b{font-weight:600}
+header{position:sticky;top:0;z-index:5;background:rgba(15,15,15,.88);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.bar{max-width:960px;margin:0 auto;padding:12px 20px;display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:8px;font-size:17px;font-weight:600;letter-spacing:-.02em}.brand .m{color:var(--mut)}
+.mark{width:30px;height:30px;border-radius:9px;background:var(--acc);display:flex;gap:2px;align-items:center;justify-content:center}.mark i{display:block;width:3px;border-radius:2px;background:#fff}.mark i:nth-child(1){height:9px}.mark i:nth-child(2){height:16px}.mark i:nth-child(3){height:11px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-left:auto}
+main{max-width:960px;margin:0 auto;padding:28px 20px 96px}
+.head{margin-bottom:20px}.dim{color:var(--mut);font-size:14px}.hint{color:var(--mut);font-size:12px;margin-top:4px}.empty{padding:24px 4px;margin:0}
+.card{background:var(--s1);border:1px solid var(--line);border-radius:16px;padding:20px;margin:16px 0;scroll-margin-top:80px}.card.flush{padding:4px 8px;overflow:hidden}
+button,input,textarea{font:inherit;color:inherit}
+input,textarea{width:100%;height:var(--h);padding:0 12px;background:var(--s2);border:1px solid var(--line2);border-radius:10px}textarea{height:auto;padding:8px 12px;resize:vertical}
+input:focus,textarea:focus{border-color:var(--acc);outline:0}input::placeholder{color:#707070}
+input[type=checkbox]{width:18px;height:18px;padding:0;accent-color:var(--acc)}
+:focus-visible{outline:2px solid var(--lav);outline-offset:2px}
+.btn,.chip{height:var(--h);padding:0 16px;border-radius:999px;border:1px solid var(--line2);background:var(--s2);color:var(--fg);font-weight:500;cursor:pointer;transition:transform .15s cubic-bezier(.3,1.4,.5,1),background .15s}
+.btn:hover,.chip:hover{background:#292929;transform:translateY(-1px)}.btn:active,.chip:active{transform:scale(.97)}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#fff}.btn.primary:hover{background:#8b4cf0}
+.btn.ghost{background:transparent}.btn.danger{background:transparent;color:var(--bad);border-color:rgba(248,113,113,.4)}.btn.danger:hover{background:rgba(248,113,113,.1)}.btn.small{padding:0 12px;font-size:13px}
+.chip{color:var(--mut);flex:none}.chip[aria-selected=true],.chip[aria-pressed=true]{background:var(--fg);border-color:var(--fg);color:#111}
+.row2{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}.field{margin-top:14px}.grid .field:nth-child(-n+2){margin-top:0}.field>label,.lbl{display:block;margin-bottom:6px;color:var(--mut);font-size:13px;font-weight:500}
+.toggle{display:flex;align-items:center;gap:10px;height:var(--h);color:var(--fg)!important;font-size:15px!important;cursor:pointer}
+.top{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:4px}
+.tags{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.tag{padding:2px 10px;border-radius:999px;border:1px solid var(--line);background:var(--s2);color:var(--mut);font-size:12px;white-space:nowrap}
+table{width:100%;border-collapse:collapse}th{padding:10px 12px;color:var(--mut);font-size:12px;font-weight:500;text-align:left}td{padding:12px;border-top:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}td .tags{margin:0}
+tr.row{cursor:pointer}tr.row:hover td{background:var(--s2)}
+.zone{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+.quote{margin:10px 0 0;padding:8px 12px;border-left:2px solid var(--line2);color:var(--mut);font-size:14px}
+.login{max-width:380px;margin:12vh auto 0;padding:28px}.login h1{font-size:22px;margin:20px 0 4px}.login .btn{width:100%;margin-top:16px}
+#msg{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);max-width:calc(100% - 32px);padding:10px 18px;border-radius:999px;background:var(--fg);color:#111;font-weight:500;display:none;z-index:9}#msg.err{background:#2a1214;color:#fecaca;border:1px solid rgba(248,113,113,.4)}
+@media(max-width:640px){:root{--h:44px}input,textarea{font-size:16px}.hide-sm{display:none}.grid{grid-template-columns:1fr}.grid .field:nth-child(2){margin-top:14px}.out{margin-left:auto;order:2}.tabs{margin-left:0;order:3;width:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}main{padding-top:20px}.card{padding:16px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<header id=top></header><main id=app></main><div id=msg role=status aria-live=polite></div>
+<script nonce="NONCE">
+const app = document.getElementById("app"), topbar = document.getElementById("top"), msg = document.getElementById("msg");
+let token = sessionStorage.getItem("t") || "", tab = "users", timer;
+const h = (t, a = {}, ...k) => { const e = document.createElement(t); for (const [n, v] of Object.entries(a)) { if (n === "on") for (const [ev, f] of Object.entries(v)) e.addEventListener(ev, f); else if (n in e) e[n] = v; else e.setAttribute(n, v); } e.append(...k.flat(Infinity).filter((x) => x != null && x !== false)); return e; };
+const say = (t, bad) => { msg.textContent = t; msg.className = bad ? "err" : ""; msg.style.display = "block"; clearTimeout(timer); timer = setTimeout(() => (msg.style.display = "none"), bad ? 6000 : 2500); };
+async function api(method, path, data) {
+  const r = await fetch("/admin/api" + path, { method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: data === undefined ? undefined : JSON.stringify(data) });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { token = ""; sessionStorage.removeItem("t"); render(); }
+  if (!r.ok) throw new Error(j.error || "Failed (" + r.status + ")");
+  return j;
+}
+const run = async (f, done, onFail) => { try { await f(); if (done) say(done); } catch (e) { say(e.message, true); if (onFail) onFail(); } };
+const date = (s) => new Date(s * 1000).toLocaleDateString();
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const jump = (e) => e.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "start" });
+const note = (t) => h("p", { className: "dim empty" }, t);
+const tag = (t) => h("span", { className: "tag" }, t);
+const btn = (label, f, kind = "") => h("button", { className: "btn " + kind, type: "button", on: { click: f } }, label);
+const field = (label, input, hint) => h("div", { className: "field" }, h("label", {}, label), input, hint ? h("div", { className: "hint" }, hint) : null);
+const head = (t, d) => h("div", { className: "head" }, h("h2", {}, t), h("div", { className: "dim" }, d));
+const fill = (box, f) => (box.replaceChildren(note("Loading…")), run(f, null, () => box.replaceChildren(note("Couldn't load. Check your connection and try again."))));
+const signout = () => { token = ""; sessionStorage.removeItem("t"); render(); };
+const brand = () => h("div", { className: "brand" }, h("span", { className: "mark" }, h("i"), h("i"), h("i")), h("span", { className: "m" }, "Pulse"), "admin");
+function render() {
+  app.replaceChildren();
+  if (!token) {
+    topbar.replaceChildren(h("div", { className: "bar" }, brand()));
+    const t = h("input", { type: "password", placeholder: "Admin token", autocomplete: "off", "aria-label": "Admin token" });
+    const go = async () => { if (!t.value) return; token = t.value; sessionStorage.setItem("t", token); await run(() => api("GET", "/users?q=")); if (token) render(); };
+    t.addEventListener("keydown", (e) => e.key === "Enter" && go());
+    app.append(h("div", { className: "card login" }, h("h1", {}, "Sign in"), h("div", { className: "dim" }, "Enter the admin token to continue."), h("div", { className: "field" }, t), btn("Sign in", go, "primary")));
+    return;
+  }
+  const tabs = [["users", "Users"], ["playlists", "Playlists"], ["song", "Song fixes"], ["artist", "Artist fixes"]], body = h("div");
+  topbar.replaceChildren(h("div", { className: "bar" }, brand(), h("nav", { className: "tabs", role: "tablist" }, tabs.map(([k, n]) => h("button", { className: "chip", type: "button", role: "tab", "aria-selected": String(tab === k), on: { click: () => { tab = k; render(); } } }, n))), btn("Sign out", signout, "ghost out")));
+  app.append(body);
+  ({ users, playlists, song: () => fixes(body, "song"), artist: () => fixes(body, "artist") })[tab](body);
+}
+function users(box) {
+  const q = h("input", { type: "search", placeholder: "Search username or email", "aria-label": "Search accounts", autofocus: true }), list = h("div"), detail = h("div");
+  const row = (u) => h("tr", { className: "row", tabindex: 0, on: { click: () => open(u.id), keydown: (e) => e.key === "Enter" && open(u.id) } },
+    h("td", {}, h("b", {}, u.username), h("div", { className: "dim" }, "#" + u.id)), h("td", { className: "hide-sm" }, u.email || "–"), h("td", { className: "hide-sm" }, date(u.created)),
+    h("td", {}, h("div", { className: "tags" }, u.supporter ? tag("supporter") : null, u.discord_name ? tag("discord") : null, u.playlists ? tag(u.playlists + (u.playlists === 1 ? " playlist" : " playlists")) : null)));
+  const load = () => fill(list, async () => {
+    const { users } = await api("GET", "/users?q=" + encodeURIComponent(q.value));
+    list.replaceChildren(users.length ? h("div", { className: "card flush" }, h("table", {}, h("tr", {}, h("th", {}, "User"), h("th", { className: "hide-sm" }, "Email"), h("th", { className: "hide-sm" }, "Joined"), h("th")), users.map(row))) : note("No accounts match."), ...(users.length === 50 ? [note("Showing the newest 50. Search to narrow it down.")] : []));
+  });
+  const open = (id) => run(async () => {
+    const { user: u, playlists: pls, sessions } = await api("GET", "/users/" + id);
+    const bio = h("textarea", { rows: 3, value: u.bio || "", "aria-label": "Bio" }), email = h("input", { value: u.email || "", "aria-label": "Email" }), sup = h("input", { type: "checkbox", checked: !!u.supporter });
+    const act = (label, path, done) => btn(label, () => run(async () => { await api("POST", "/users/" + id + path); open(id); }, done));
+    const del = btn("Delete account", () => { if (prompt("Type the username (" + u.username + ") to confirm") !== u.username) return; run(async () => { await api("DELETE", "/users/" + id); detail.replaceChildren(); load(); }, "Account deleted"); }, "danger");
+    const save = () => run(async () => { await api("PATCH", "/users/" + id, { bio: bio.value, email: email.value, supporter: sup.checked }); open(id); load(); }, "Saved");
+    detail.replaceChildren(h("div", { className: "card" },
+      h("div", { className: "top" }, h("div", {}, h("h2", {}, u.username), h("div", { className: "tags" }, tag("#" + u.id), tag("joined " + date(u.created)), tag(sessions + " active sign-ins"), u.has_password ? null : tag("no password"))), btn("Close", () => detail.replaceChildren(), "ghost")),
+      field("Bio", bio), h("div", { className: "grid" }, field("Email", email), h("div", { className: "field" }, h("span", { className: "lbl" }, "Status"), h("label", { className: "toggle" }, sup, "Supporter"))),
+      h("div", { className: "row2" }, btn("Save", save, "primary"), act("Sign out everywhere", "/logout", "Signed out"), u.avatar_v ? act("Remove picture", "/remove-avatar", "Picture removed") : null, u.discord_id ? act("Unlink Discord (" + u.discord_name + ")", "/unlink-discord", "Unlinked") : null),
+      pls.length ? h("div", { className: "tags" }, pls.map((x) => tag(x.name + (x.hidden ? " (hidden)" : "") + " · " + x.id))) : null,
+      h("div", { className: "zone" }, h("div", {}, h("b", {}, "Delete account"), h("div", { className: "dim" }, "Removes the account, its playlists, sign-ins and picture. This can't be undone.")), del)));
+    jump(detail.firstChild);
+  });
+  q.addEventListener("input", () => { clearTimeout(q.t); q.t = setTimeout(load, 250); });
+  box.append(head("Users", "Search, edit or remove accounts."), q, detail, list); load();
+}
+function playlists(box) {
+  let all = false;
+  const list = h("div"), toggle = h("button", { className: "chip", type: "button", "aria-pressed": "false", on: { click: () => { all = !all; toggle.setAttribute("aria-pressed", String(all)); load(); } } }, "Show all playlists");
+  const load = () => fill(list, async () => {
+    const { playlists } = await api("GET", "/playlists" + (all ? "?all=1" : ""));
+    const act = (p, label, path, method = "POST", kind = "") => btn(label, () => { if (kind && !confirm('Delete "' + p.name + '" by ' + p.username + "?")) return; run(async () => { await api(method, "/playlists/" + p.id + path); load(); }); }, kind);
+    const card = (p) => h("div", { className: "card" }, h("b", {}, p.name), h("div", { className: "tags" }, tag("by " + p.username), tag(p.count + " songs"), tag(p.reports + (p.reports === 1 ? " report" : " reports")), p.hidden ? tag("hidden") : null, tag(p.id)),
+      p.reasons ? h("div", { className: "quote" }, p.reasons) : null,
+      h("div", { className: "row2" }, act(p, p.hidden ? "Unhide" : "Hide", p.hidden ? "/unhide" : "/hide"), p.reports ? act(p, "Clear reports", "/clear-reports") : null, act(p, "Delete", "", "DELETE", "danger")));
+    list.replaceChildren(...(playlists.length ? playlists.map(card) : [note(all ? "No playlists yet." : "Nothing reported or hidden.")]));
+  });
+  box.append(head("Playlists", "Reported and hidden playlists show first."), toggle, list); load();
+}
+function fixes(box, kind) {
+  const song = kind === "song";
+  const fields = song ? [["id", "Song id", "dz:3135556, or paste its Deezer link"], ["duration", "Real length", "Whole seconds"], ["video", "YouTube video", "Link or video id"], ["note", "Note", "Why this fix exists"]] : [["artist", "Deezer artist number", ""], ["item", "Item", "track:N, album:N or *"], ["action", "Action", "add, hide or notidal"], ["note", "Note", ""]];
+  const inputs = Object.fromEntries(fields.map(([k, l]) => [k, h("input", { "aria-label": l })])), list = h("div");
+  const link = (t, href) => h("a", { href, target: "_blank", rel: "noopener noreferrer", on: { click: (e) => e.stopPropagation() } }, t);
+  const cell = (k, v) => (v = v ?? "", k === "id" && /^dz:\\d+$/.test(v) ? link(v, "https://www.deezer.com/track/" + v.slice(3)) : k === "video" && /^[\\w-]{6,20}$/.test(v) ? link(v, "https://youtu.be/" + v) : String(v));
+  const keys = song ? ["id"] : ["artist", "item"];
+  const edit = (r) => { fields.forEach(([k]) => (inputs[k].value = r[k] ?? "")); jump(form); inputs[fields[0][0]].focus({ preventScroll: true }); };
+  const load = () => fill(list, async () => {
+    const { rows } = await api("GET", "/fixes/" + kind);
+    const del = (r) => btn("Remove", (e) => { e.stopPropagation(); if (!confirm("Remove this fix?")) return; run(async () => { await api("DELETE", "/fixes/" + kind + "?" + new URLSearchParams(Object.fromEntries(keys.map((k) => [k, r[k]])))); load(); }, "Removed"); }, "danger small");
+    list.replaceChildren(rows.length ? h("div", { className: "card flush" }, h("table", {}, h("tr", {}, fields.map(([k, l]) => h("th", {}, l)), h("th")),
+      rows.map((r) => h("tr", { className: "row", tabindex: 0, on: { click: () => edit(r), keydown: (e) => e.key === "Enter" && edit(r) } }, fields.map(([k]) => h("td", {}, cell(k, r[k]))), h("td", {}, del(r)))))) : note("No fixes yet. Add one above."));
+  });
+  const save = () => run(async () => { await api("PUT", "/fixes/" + kind, Object.fromEntries(fields.map(([k]) => [k, inputs[k].value]))); load(); }, "Saved");
+  const form = h("div", { className: "card" }, h("div", { className: "grid" }, fields.map(([k, l, p]) => field(l, inputs[k], p))),
+    h("div", { className: "row2" }, btn("Add / update", save, "primary"), btn("Clear", () => fields.forEach(([k]) => (inputs[k].value = "")), "ghost")), h("div", { className: "hint" }, "Select a row below to edit it. Saving an existing id replaces it."));
+  box.append(head(song ? "Song fixes" : "Artist fixes", song ? "Make Pulse play the right video, or show the real length of a song." : "Add or hide songs and releases on an artist page."), form, list); load();
+}
+render();
+</script>`;
