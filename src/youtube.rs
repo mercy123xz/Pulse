@@ -794,6 +794,20 @@ pub fn rank<'a>(track: &Track, entries: &'a [SearchEntry]) -> Vec<&'a SearchEntr
     scored.into_iter().map(|(_, e)| e).filter(|e| seen.insert(e.id.as_str())).collect()
 }
 
+/// Results for "Choose version": YouTube Music and YouTube for `query`, the ones that look like
+/// `track` first, then everything else the searches found (the person decides).
+pub fn choices(track: &Track, query: &str) -> Result<Vec<SearchEntry>, String> {
+    let tools = ensure_tools(&|_| {}).ok();
+    let mut entries = music_search(query).unwrap_or_default();
+    entries.extend(web_search(tools.as_ref(), query, 12).unwrap_or_default());
+    if entries.is_empty() {
+        return Err("Nothing came back from YouTube. Check your connection and try again.".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let ranked = rank(track, &entries);
+    Ok(ranked.into_iter().chain(entries.iter()).filter(|e| !e.id.is_empty() && seen.insert(e.id.clone())).take(15).cloned().collect())
+}
+
 /// A music video, visualizer or similar: not the plain audio release.
 fn is_video_version(title_lower: &str) -> bool {
     ["official video", "music video", "official mv", "(video)", "[video]", "visualizer", "official music video"].iter().any(|m| title_lower.contains(m))

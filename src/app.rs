@@ -409,6 +409,8 @@ pub struct Saved {
     pub autoplay: bool,
     /// Which YouTube video plays each song (song id → video id), so repeat plays skip the search.
     pub youtube_ids: HashMap<String, String>,
+    /// Videos picked with "Choose version" (song id → video id): always played as they are.
+    pub chosen_videos: HashMap<String, String>,
     pub settings: crate::settings::Settings,
     /// Downloaded songs: song id → file.
     pub downloads: HashMap<String, std::path::PathBuf>,
@@ -480,6 +482,7 @@ impl Default for Saved {
             light_mode: false,
             autoplay: true,
             youtube_ids: HashMap::new(),
+            chosen_videos: HashMap::new(),
             settings: crate::settings::Settings::default(),
             downloads: HashMap::new(),
             liked_added: HashMap::new(),
@@ -858,6 +861,16 @@ impl AccountDialog {
 /// else a cover from iTunes if there is one).
 type Rematch = (String, Option<Track>, Option<String>);
 
+/// The "Choose version" window: a song, the search words, and what YouTube found.
+pub struct ChooseVersion {
+    pub track: Track,
+    pub query: String,
+    /// The video picked for it before, if any.
+    pub chosen: Option<String>,
+    pub results: Option<Result<Vec<crate::youtube::SearchEntry>, String>>,
+    rx: Option<Receiver<Result<Vec<crate::youtube::SearchEntry>, String>>>,
+}
+
 /// Keeps an imported song's known video when Deezer finds its proper id.
 fn copy_rematched_video(ids: &Mutex<HashMap<String, String>>, old: &str, new: &str) {
     let mut ids = ids.lock().unwrap();
@@ -1033,6 +1046,8 @@ pub struct App {
     /// "View credits" window: the song and its credits once loaded.
     pub credits: Option<(Track, Option<Result<crate::deezer::Credits, String>>)>,
     credits_rx: Option<Receiver<Result<crate::deezer::Credits, String>>>,
+    /// "Choose version" window.
+    pub choose: Option<ChooseVersion>,
     /// Featured-artist lookups: waiting, and results coming back.
     featured_queue: std::collections::VecDeque<u64>,
     featured_busy: bool,
@@ -1179,6 +1194,7 @@ impl App {
         let main_file = crate::settings::library_file();
         let (mut saved, load_note) = crate::backup::load(cc.storage.and_then(|s| s.get_string(STORAGE_KEY)), main_file.as_deref());
         saved.playlists.iter_mut().for_each(LocalPlaylist::spread_tied_added);
+        crate::fixes::set_mine(saved.chosen_videos.clone());
         let themes = crate::themes::list();
         crate::i18n::set_language(saved.settings.language);
         crate::deezer::set_prefer_explicit(saved.settings.explicit);
@@ -1252,6 +1268,7 @@ impl App {
             confirm_delete: None,
             credits: None,
             credits_rx: None,
+            choose: None,
             cache_size: None,
             trim_memory_at: None,
             idle_trim_at: Instant::now(),
@@ -3964,6 +3981,54 @@ impl App {
         self.highlight = Some((t.id.clone(), now));
     }
 
+    /// Opens "Choose version" for a song and searches YouTube for it.
+    pub fn open_choose(&mut self, t: Track, ctx: &egui::Context) {
+        let query = format!("{} {}", t.all_artists(), t.title);
+        let chosen = self.saved.chosen_videos.get(&t.id).cloned();
+        self.choose = Some(ChooseVersion { track: t, query, chosen, results: None, rx: None });
+        self.search_choices(ctx);
+    }
+
+    /// Searches again with the words in the "Choose version" box.
+    pub fn search_choices(&mut self, ctx: &egui::Context) {
+        let Some(c) = &mut self.choose else { return };
+        let (tx, rx) = channel();
+        let (track, query, ctx2) = (c.track.clone(), c.query.trim().to_string(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::youtube::choices(&track, &query));
+            ctx2.request_repaint();
+        });
+        c.results = None;
+        c.rx = Some(rx);
+    }
+
+    /// Picks the video a song plays (`None`: let Pulse find it again), then plays it if it's on.
+    pub fn use_version(&mut self, video: Option<String>, ctx: &egui::Context) {
+        let Some(c) = self.choose.take() else { return };
+        let id = c.track.id.clone();
+        crate::fixes::choose(&id, video.as_deref());
+        match &video {
+            Some(v) => {
+                self.saved.chosen_videos.insert(id.clone(), v.clone());
+                self.youtube_ids.lock().unwrap().insert(id.clone(), v.clone());
+            }
+            None => {
+                self.saved.chosen_videos.remove(&id);
+                self.youtube_ids.lock().unwrap().remove(&id);
+            }
+        }
+        // The old audio is kept by song id: drop it so the new choice is what plays.
+        self.prefetched.lock().unwrap().remove(&id);
+        if let Some(old) = crate::audiocache::find(&id) {
+            let _ = std::fs::remove_file(old);
+        }
+        self.save_now = true;
+        self.toast(if video.is_some() { "Version saved" } else { "Pulse will find this song again" }, ctx);
+        if self.current.as_ref().is_some_and(|t| t.id == id) {
+            self.start_current(ctx);
+        }
+    }
+
     /// Opens the credits window and loads the credits in the background.
     pub fn show_credits(&mut self, t: Track, ctx: &egui::Context) {
         let (tx, rx) = channel();
@@ -3983,6 +4048,13 @@ impl App {
 
     /// Checks whether credits finished loading (called every frame).
     pub fn receive_credits(&mut self) {
+        if let Some(c) = &mut self.choose
+            && let Some(rx) = &c.rx
+            && let Ok(r) = rx.try_recv()
+        {
+            c.results = Some(r);
+            c.rx = None;
+        }
         if let Some(rx) = &self.credits_rx
             && let Ok(r) = rx.try_recv()
         {
@@ -4137,6 +4209,7 @@ impl App {
                 TrackEvent::OpenArtistRef(a) => self.open_artist_ref(&a, ctx),
                 TrackEvent::OpenAlbum(id) => self.navigate(Route::Album(id), ctx),
                 TrackEvent::ShowCredits(t) => self.show_credits(t, ctx),
+                TrackEvent::ChooseVersion(t) => self.open_choose(t, ctx),
                 TrackEvent::OpenSong(t) => self.open_song(&t, ctx),
                 TrackEvent::Download(t) => self.download(&[t], ctx),
                 TrackEvent::RemoveDownload(t) => self.remove_download(&t, ctx),

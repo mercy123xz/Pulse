@@ -22,6 +22,24 @@ pub struct Fix {
 }
 
 /// What's known per song id: a fix, or None for "asked, there's none".
+/// Videos picked by hand with "Choose version" (song id → video id). Like a song fix, they're
+/// played as they are, without searching or checking the title.
+static MINE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+/// Loads the hand-picked videos from the library at start.
+pub fn set_mine(picked: HashMap<String, String>) {
+    *MINE.lock().unwrap() = picked;
+}
+
+/// Picks a video for a song (`None` goes back to Pulse finding it).
+pub fn choose(id: &str, video: Option<&str>) {
+    let mut mine = MINE.lock().unwrap();
+    match video {
+        Some(v) => mine.insert(id.to_string(), v.to_string()),
+        None => mine.remove(id),
+    };
+}
+
 static KNOWN: LazyLock<Mutex<HashMap<String, Option<Fix>>>> = LazyLock::new(Default::default);
 
 /// Lengths learned by playing a song (its audio is the real length).
@@ -87,6 +105,9 @@ pub fn played(id: &str, secs: u32) {
 
 /// The video a fix names for this song, if any.
 pub fn video(id: &str) -> Option<String> {
+    if let Some(v) = MINE.lock().unwrap().get(id) {
+        return Some(v.clone());
+    }
     lookup(&[id.to_string()]);
     KNOWN.lock().unwrap().get(id).cloned().flatten().and_then(|f| f.video).filter(|v| !v.trim().is_empty())
 }
@@ -94,6 +115,14 @@ pub fn video(id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_video_wins_and_can_be_undone() {
+        choose("imp:test:chosen", Some("abcdefghijk"));
+        assert_eq!(video("imp:test:chosen").as_deref(), Some("abcdefghijk"));
+        choose("imp:test:chosen", None);
+        assert_eq!(video("imp:test:chosen"), None);
+    }
 
     #[test]
     fn clip_lengths_are_blank_until_known() {

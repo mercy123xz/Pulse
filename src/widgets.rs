@@ -615,6 +615,8 @@ pub enum TrackEvent {
     OpenSong(Track),
     Download(Track),
     RemoveDownload(Track),
+    /// "Choose version": pick the exact YouTube video this song plays.
+    ChooseVersion(Track),
 }
 
 /// Where a "Copy link" from the Share menu points.
@@ -692,6 +694,9 @@ pub fn track_menu(ui: &mut Ui, t: &Track, cx: &MenuCtx, ev: &mut Vec<TrackEvent>
     }
     if menu_item(ui, icon::IDENTIFICATION_CARD, "View credits") {
         ev.push(TrackEvent::ShowCredits(t.clone()));
+    }
+    if menu_item(ui, icon::MAGNIFYING_GLASS, "Choose version…") {
+        ev.push(TrackEvent::ChooseVersion(t.clone()));
     }
     menu_separator(ui);
     submenu(ui, icon::SHARE_FAT, "Share", |ui| {

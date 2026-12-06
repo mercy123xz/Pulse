@@ -2990,6 +2990,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
     update_dialog(app, ctx);
     restore_dialog(app, ctx);
     credits_dialog(app, ctx);
+    choose_dialog(app, ctx);
     import_dialog(app, ctx);
     online::account_dialog(app, ctx);
     personal::profile_dialog(app, ctx);
@@ -3230,6 +3231,86 @@ fn import_dialog(app: &mut App, ctx: &egui::Context) {
     }
     if (close || modal.should_close()) && app.import_running.is_none() {
         app.import_open = false;
+    }
+}
+
+/// The "Choose version" window: search YouTube and pick the exact video a song plays.
+fn choose_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some(c) = &mut app.choose else { return };
+    let (mut close, mut search, mut pick, mut reset) = (false, false, None, false);
+    let modal = egui::Modal::new(egui::Id::new("choose-version")).show(ctx, |ui| {
+        ui.set_width(460.0);
+        ui.label(RichText::new("Choose version").font(heavy(18.0)).color(pal().text));
+        ui.label(RichText::new(format!("{} – {}", c.track.all_artists(), c.track.title)).font(med(13.5)).color(pal().text_muted));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut c.query).desired_width(360.0).hint_text("Search YouTube"));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(c.results.is_some(), egui::Button::new("Search")).clicked() || enter {
+                search = true;
+            }
+        });
+        ui.add_space(8.0);
+        match &c.results {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Searching YouTube…").font(regular(13.0)).color(pal().text_muted));
+                });
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).font(regular(13.0)).color(pal().text_muted));
+            }
+            Some(Ok(list)) => {
+                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    for e in list {
+                        let picked = c.chosen.as_deref() == Some(e.id.as_str());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(330.0);
+                                ui.label(RichText::new(&e.title).font(med(14.0)).color(pal().text));
+                                let mut info = vec![e.channel.clone().or_else(|| e.uploader.clone()).unwrap_or_default()];
+                                if let Some(d) = e.duration {
+                                    info.push(crate::widgets::fmt_duration(d as u32));
+                                }
+                                if e.explicit == Some(true) {
+                                    info.push("Explicit".into());
+                                }
+                                ui.label(RichText::new(info.join(" · ")).font(regular(12.0)).color(pal().text_muted));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if picked {
+                                    ui.label(RichText::new("In use").font(med(12.5)).color(pal().text_muted));
+                                } else if ui.button("Use").clicked() {
+                                    pick = Some(e.id.clone());
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            }
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if c.chosen.is_some() && ui.button("Let Pulse choose").clicked() {
+                reset = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+    });
+    if search {
+        app.search_choices(ctx);
+    } else if let Some(v) = pick {
+        app.use_version(Some(v), ctx);
+    } else if reset {
+        app.use_version(None, ctx);
+    } else if close || modal.should_close() {
+        app.choose = None;
     }
 }
 
