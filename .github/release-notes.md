@@ -1,6 +1,21 @@
 **Download `PulseSetup` below and run it** to install Pulse (no administrator password needed).
 Works on any 64-bit Windows 10 or 11 PC.
 
+## Pulse 1.6.1
+<!-- x: quiet -->
+
+**Fixes**
+- Fewer wrong versions: songs from live albums and censored versions no longer win over the song you picked.
+- Lyrics show for more songs, including songs Deezer lists under another name for the artist.
+- Autoplay at the end of the queue tries again when it found nothing, instead of stopping.
+- Crossfade is smoother: the two songs overlap at an even volume, with no dip in the middle.
+
+**Changes**
+- Liked songs, albums, playlists and artists are one Liked page with tabs.
+- The cover in the sidebar gets smaller in a small window, so your playlists have room.
+- Settings → Your data can delete your backups.
+- The "Music info by Deezer" credit moved to Settings.
+
 ## Pulse 1.6
 <!-- x: quiet -->
 
