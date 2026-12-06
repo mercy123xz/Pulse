@@ -48,6 +48,8 @@ pub struct Item {
     pub art: Option<String>,
     /// The YouTube video, for YouTube playlists.
     pub video: Option<String>,
+    /// A local file in Spotify (only its name is known).
+    pub local: bool,
 }
 
 /// Shared with the import window: what's happening and how far along.
@@ -68,6 +70,29 @@ pub struct Imported {
     pub matched: usize,
     /// Something to tell you afterwards (songs Spotify's link left out).
     pub note: Option<String>,
+    /// Songs worth a look after the import: not found, or maybe another version.
+    pub review: Vec<Review>,
+}
+
+/// Why an imported song is worth a look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReviewWhy {
+    /// A local file in the other person's Spotify: only its name came along.
+    LocalFile,
+    /// Not found in the catalog: it plays from YouTube under its own name.
+    NotFound,
+    /// Found, but the title or length differs: maybe another version.
+    Unsure,
+}
+
+/// An imported song with the catalog songs it might be.
+#[derive(Debug, Clone)]
+pub struct Review {
+    /// Where it is in `Imported::tracks`.
+    pub index: usize,
+    pub original: Item,
+    pub why: ReviewWhy,
+    pub candidates: Vec<Track>,
 }
 
 /// Spotify ids (22 letters and digits) of every song link in the text, in order, once each.
@@ -87,6 +112,40 @@ pub fn spotify_track_ids(text: &str) -> Vec<String> {
     // Keep the order they were pasted in, whichever spelling they used.
     ids.sort_by_key(|id| text.find(id.as_str()));
     ids
+}
+
+/// Songs that are local files in someone's Spotify, each with where it is in the text.
+/// Spotify can't share them, but their link names them:
+/// open.spotify.com/local/Artist/Album/Title/seconds.
+pub fn spotify_local_items(text: &str) -> Vec<(usize, Item)> {
+    let decode = |s: &str| {
+        let s = s.replace('+', " ");
+        let b = s.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            match (b[i], s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+                (b'%', Some(v)) => {
+                    out.push(v);
+                    i += 3;
+                }
+                (c, _) => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).trim().to_string()
+    };
+    let marker = "spotify.com/local/";
+    text.match_indices(marker)
+        .filter_map(|(at, _)| {
+            let link: String = text[at + marker.len()..].chars().take_while(|c| !c.is_whitespace()).collect();
+            let p: Vec<&str> = link.split('/').collect();
+            let (artist, title) = (decode(p.first()?), decode(p.get(2)?));
+            (!title.is_empty()).then(|| (at, Item { artist, title, duration: p.get(3).and_then(|d| d.parse().ok()).unwrap_or(0), local: true, ..Default::default() }))
+        })
+        .collect()
 }
 
 pub fn detect(url: &str) -> Result<Source, String> {
@@ -118,8 +177,8 @@ pub fn run(url: &str, progress: &Arc<Mutex<Progress>>, cancel: &AtomicBool) -> R
     let mut note = None;
     let (name, items) = match source {
         Source::YouTube => youtube(url, &|s| set(s, 0, 0))?,
-        Source::Spotify if spotify_track_ids(url).len() > 1 => {
-            spotify_songs(&spotify_track_ids(url), &|done, total| set("Reading the Spotify songs…", done, total), cancel)?
+        Source::Spotify if spotify_track_ids(url).len() + spotify_local_items(url).len() > 1 => {
+            spotify_songs(url, &|done, total| set("Reading the Spotify songs…", done, total), cancel)?
         }
         Source::Spotify => {
             let (name, items) = spotify(url)?;
@@ -143,6 +202,7 @@ pub fn run(url: &str, progress: &Arc<Mutex<Progress>>, cancel: &AtomicBool) -> R
     }
     let total = items.len();
     let mut tracks = vec![];
+    let mut review = vec![];
     let mut matched = 0;
     for (i, item) in items.into_iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -157,6 +217,15 @@ pub fn run(url: &str, progress: &Arc<Mutex<Progress>>, cancel: &AtomicBool) -> R
         }
         // Stay under Deezer's limit of 50 requests per 5 seconds (each match uses up to 2).
         std::thread::sleep(std::time::Duration::from_millis(220));
+        // Worth a look: not found, a local file, or a title or length that doesn't line up.
+        let why = match &found {
+            _ if item.local => Some(ReviewWhy::LocalFile),
+            None => Some(ReviewWhy::NotFound),
+            Some(t) if !crate::deezer::same_title(&item.title, &t.title) || (item.duration > 0 && t.duration.abs_diff(item.duration) > 5) => {
+                Some(ReviewWhy::Unsure)
+            }
+            Some(_) => None,
+        };
         let t = match found {
             Some(t) => {
                 matched += 1;
@@ -178,11 +247,25 @@ pub fn run(url: &str, progress: &Arc<Mutex<Progress>>, cancel: &AtomicBool) -> R
             }
         };
         if !tracks.iter().any(|(x, _): &(Track, Option<String>)| x.id == t.id) {
+            if let Some(why) = why {
+                review.push(Review { index: tracks.len(), original: item.clone(), why, candidates: vec![] });
+            }
             tracks.push((t, item.video.clone()));
         }
     }
+    // What the catalog has for each song worth a look, to pick from afterwards.
+    let n = review.len();
+    for (k, r) in review.iter_mut().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Import cancelled.".into());
+        }
+        set("Finding versions to choose from…", k, n);
+        let q = format!("{} {}", r.original.artist, crate::youtube::core_title(&r.original.title));
+        r.candidates = crate::deezer::search(&q).map(|s| s.tracks.into_iter().take(6).collect()).unwrap_or_default();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     set("Done", total, total);
-    Ok(Imported { name, owner: None, tracks, matched, note })
+    Ok(Imported { name, owner: None, tracks, matched, note, review })
 }
 
 /// A Pulse share code: Deezer songs are fetched by number, the rest are in the code.
@@ -206,7 +289,7 @@ fn shared(code: &str, set: &dyn Fn(&str, usize, usize), cancel: &AtomicBool) -> 
         }
     }
     let matched = tracks.len();
-    Ok(Imported { name: s.n, owner: Some(s.o).filter(|o| !o.is_empty()), tracks, matched, note: None })
+    Ok(Imported { name: s.n, owner: Some(s.o).filter(|o| !o.is_empty()), tracks, matched, note: None, review: vec![] })
 }
 
 /// A song that isn't on Deezer: kept with what the other service said about it.
@@ -251,7 +334,7 @@ fn youtube(url: &str, status: &dyn Fn(&str)) -> Result<(String, Vec<Item>), Stri
         .map(|e| {
             let channel = e.channel.clone().or(e.uploader.clone()).unwrap_or_default();
             let (artist, title) = split_video_title(&e.title, &channel);
-            Item { title, artist, duration: e.duration.unwrap_or(0.0) as u32, art: Some(youtube_thumb(&e.id)), video: Some(e.id) }
+            Item { title, artist, duration: e.duration.unwrap_or(0.0) as u32, art: Some(youtube_thumb(&e.id)), video: Some(e.id), local: false }
         })
         .collect();
     Ok((title, items))
@@ -365,8 +448,10 @@ fn spotify(url: &str) -> Result<(String, Vec<Item>), String> {
 }
 
 /// Songs pasted from Spotify (links copied with Ctrl+A, Ctrl+C), read one by one from each
-/// song's public embed page.
-fn spotify_songs(ids: &[String], progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> Result<(String, Vec<Item>), String> {
+/// song's public embed page, in the order pasted. Local files come by name from their link.
+fn spotify_songs(text: &str, progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -> Result<(String, Vec<Item>), String> {
+    let ids = spotify_track_ids(text);
+    let ids = ids.as_slice();
     use std::sync::atomic::AtomicUsize;
     // Four pages at a time: a long playlist takes seconds, not minutes.
     let found: Vec<Mutex<Option<Item>>> = ids.iter().map(|_| Mutex::new(None)).collect();
@@ -394,7 +479,11 @@ fn spotify_songs(ids: &[String], progress: &dyn Fn(usize, usize), cancel: &Atomi
     if cancel.load(Ordering::Relaxed) {
         return Err("Import cancelled.".into());
     }
-    let items: Vec<Item> = found.into_iter().filter_map(|m| m.into_inner().ok().flatten()).collect();
+    let mut placed: Vec<(usize, Item)> =
+        ids.iter().zip(found).filter_map(|(id, m)| Some((text.find(id.as_str()).unwrap_or(0), m.into_inner().ok().flatten()?))).collect();
+    placed.extend(spotify_local_items(text));
+    placed.sort_by_key(|(at, _)| *at);
+    let items: Vec<Item> = placed.into_iter().map(|(_, i)| i).collect();
     if items.is_empty() {
         return Err("Pulse couldn't read those Spotify songs. Check your connection and try again.".into());
     }
@@ -451,6 +540,7 @@ pub fn parse_spotify_embed(html: &str) -> Result<(String, Vec<Item>), String> {
             // The embed page has no per-song pictures (only the playlist's own cover).
             art: None,
             video: None,
+            local: false,
         })
         .collect();
     // A single song link.
@@ -458,7 +548,7 @@ pub fn parse_spotify_embed(html: &str) -> Result<(String, Vec<Item>), String> {
         && let Some(title) = e.title
     {
         let artist = e.subtitle.filter(|s| !s.is_empty()).unwrap_or_else(|| e.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "));
-        items.push(Item { title, artist, duration: (e.duration.unwrap_or(0) / 1000) as u32, art: cover, video: None });
+        items.push(Item { title, artist, duration: (e.duration.unwrap_or(0) / 1000) as u32, art: cover, video: None, local: false });
     }
     Ok((name, items))
 }
@@ -542,7 +632,7 @@ fn soundcloud(url: &str, progress: &dyn Fn(usize, usize), cancel: &AtomicBool) -
                     let suffix = format!(" by {}", o.author_name);
                     let song = o.title.strip_suffix(&suffix).unwrap_or(&o.title).to_string();
                     let (artist, song) = split_sc_title(&song, &o.author_name);
-                    items.push(Item { title: song, artist, duration: 0, art: o.thumbnail_url, video: None });
+                    items.push(Item { title: song, artist, duration: 0, art: o.thumbnail_url, video: None, local: false });
                 }
                 std::thread::sleep(std::time::Duration::from_millis(120));
             }
@@ -571,6 +661,7 @@ fn sc_item(t: &ScTrack, title: String) -> Item {
         duration: (t.duration.unwrap_or(0) / 1000) as u32,
         art: t.artwork_url.as_ref().map(|u| u.replace("-large.", "-t500x500.")),
         video: None,
+        local: false,
     }
 }
 
@@ -635,7 +726,7 @@ mod tests {
         assert_eq!(name, "Top Hits");
         assert_eq!(items.len(), 2);
         // The playlist's cover isn't used as a song's cover.
-        assert_eq!(items[0], Item { title: "Loser".into(), artist: "Tame Impala".into(), duration: 223, art: None, video: None });
+        assert_eq!(items[0], Item { title: "Loser".into(), artist: "Tame Impala".into(), duration: 223, art: None, video: None, local: false });
         assert_eq!(items[1].artist, "A, B");
         assert!(parse_spotify_embed("<html></html>").is_err());
     }
@@ -651,5 +742,15 @@ mod tests {
         assert!(tracks[1].title.is_none());
         assert_eq!(split_sc_title("Bottles Poppin - Superr", "RAP"), ("Bottles Poppin".into(), "Superr".into()));
         assert!(parse_soundcloud_page("<html>nothing</html>").is_err());
+    }
+
+    #[test]
+    fn spotify_local_files_keep_their_name_and_place() {
+        let text = "https://open.spotify.com/track/6LxSe8YmdPxy095Ux6znaQ\nhttps://open.spotify.com/local/Juice%20WRLD/WRLD%27S%20REVENGE/ABYSS%20%28THE%20PARTY%20NEVER%20ENDS%21%29/195\nhttps://open.spotify.com/local/Juice+WRLD//Z+Nation/222";
+        let local = spotify_local_items(text);
+        assert_eq!(local.len(), 2);
+        assert_eq!((local[0].1.artist.as_str(), local[0].1.title.as_str(), local[0].1.duration), ("Juice WRLD", "ABYSS (THE PARTY NEVER ENDS!)", 195));
+        assert_eq!((local[1].1.title.as_str(), local[1].1.duration, local[1].1.local), ("Z Nation", 222, true));
+        assert!(local[0].0 > text.find("6LxSe8YmdPxy095Ux6znaQ").unwrap(), "keeps its place after the song before it");
     }
 }

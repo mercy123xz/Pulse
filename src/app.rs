@@ -861,6 +861,21 @@ impl AccountDialog {
 /// else a cover from iTunes if there is one).
 type Rematch = (String, Option<Track>, Option<String>);
 
+/// What to do with an imported song worth a look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReviewPick {
+    Keep,
+    /// One of its catalog candidates.
+    Song(usize),
+    Remove,
+}
+
+/// The review window after an import: the new playlist and its songs worth a look.
+pub struct ImportReview {
+    pub playlist: usize,
+    pub rows: Vec<(crate::import::Review, ReviewPick)>,
+}
+
 /// The "Choose version" window: a song, the search words, and what YouTube found.
 pub struct ChooseVersion {
     pub track: Track,
@@ -1145,6 +1160,8 @@ pub struct App {
     pub import_open: bool,
     pub import_url: String,
     pub import_running: Option<ImportJob>,
+    /// After an import: songs worth a look, each with what to do with it.
+    pub import_review: Option<ImportReview>,
     /// The profile form, when open (first-launch welcome or "Edit profile").
     pub profile_editing: Option<crate::ui::ProfileForm>,
     /// A picture being cropped (for the profile or a playlist cover).
@@ -1326,6 +1343,7 @@ impl App {
             import_open: false,
             import_url: String::new(),
             import_running: None,
+            import_review: None,
             profile_editing: None,
             crop: None,
             views_queue: Default::default(),
@@ -3066,6 +3084,9 @@ impl App {
                 let added = added_in_order(&tracks, now);
                 self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks, cover: None, added, ..Default::default() });
                 let i = self.saved.playlists.len() - 1;
+                if !imp.review.is_empty() {
+                    self.import_review = Some(ImportReview { playlist: i, rows: imp.review.into_iter().map(|r| (r, ReviewPick::Keep)).collect() });
+                }
                 self.import_open = false;
                 self.import_url.clear();
                 self.navigate(Route::Local(i), ctx);
@@ -3075,6 +3096,46 @@ impl App {
                 self.toast(&format!("Imported “{name}”{from}: {total} songs{extra}{note}"), ctx);
             }
             Err(e) => self.toast(&e, ctx),
+        }
+    }
+
+    /// Puts the picks from the import review into the new playlist.
+    pub fn apply_import_review(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.import_review.take() else { return };
+        let Some(p) = self.saved.playlists.get_mut(r.playlist) else { return };
+        let (mut remove, mut changed) = (vec![], 0);
+        for (row, pick) in &r.rows {
+            let i = row.index;
+            if i >= p.tracks.len() {
+                continue;
+            }
+            match *pick {
+                ReviewPick::Keep => {}
+                ReviewPick::Remove => remove.push(i),
+                ReviewPick::Song(k) => {
+                    let Some(new) = row.candidates.get(k) else { continue };
+                    if p.tracks.iter().any(|t| t.id == new.id) {
+                        // Already in the playlist: don't add it twice.
+                        remove.push(i);
+                        continue;
+                    }
+                    let old = std::mem::replace(&mut p.tracks[i], new.clone());
+                    if let Some(when) = p.added.remove(&old.id) {
+                        p.added.insert(new.id.clone(), when);
+                    }
+                    changed += 1;
+                }
+            }
+        }
+        remove.sort_unstable();
+        remove.dedup();
+        for i in remove.iter().rev() {
+            let t = p.tracks.remove(*i);
+            p.added.remove(&t.id);
+        }
+        self.save_now = true;
+        if changed + remove.len() > 0 {
+            self.toast(&format!("Updated {} songs", changed + remove.len()), ctx);
         }
     }
 
