@@ -2990,6 +2990,8 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
     update_dialog(app, ctx);
     restore_dialog(app, ctx);
     credits_dialog(app, ctx);
+    choose_dialog(app, ctx);
+    import_review_dialog(app, ctx);
     import_dialog(app, ctx);
     online::account_dialog(app, ctx);
     personal::profile_dialog(app, ctx);
@@ -3230,6 +3232,145 @@ fn import_dialog(app: &mut App, ctx: &egui::Context) {
     }
     if (close || modal.should_close()) && app.import_running.is_none() {
         app.import_open = false;
+    }
+}
+
+/// After an import: each song worth a look, as the other service named it, with the catalog
+/// songs it might be.
+fn import_review_dialog(app: &mut App, ctx: &egui::Context) {
+    use crate::app::ReviewPick;
+    use crate::import::ReviewWhy;
+    let Some(r) = &mut app.import_review else { return };
+    let (mut apply, mut close) = (false, false);
+    let song = |t: &crate::deezer::Track| {
+        let e = if t.explicit { " · E" } else { "" };
+        format!("{} – {} · {}{e}", t.title, t.all_artists(), crate::widgets::fmt_duration(t.duration))
+    };
+    let modal = egui::Modal::new(egui::Id::new("import-review")).show(ctx, |ui| {
+        ui.set_width(600.0);
+        ui.label(RichText::new("Check these songs").font(heavy(18.0)).color(pal().text));
+        ui.label(RichText::new("Pulse wasn't sure about these. Pick the right song, or keep them as they are.").font(regular(13.0)).color(pal().text_muted));
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            for (n, (row, pick)) in r.rows.iter_mut().enumerate() {
+                let o = &row.original;
+                let len = if o.duration > 0 { format!(" · {}", crate::widgets::fmt_duration(o.duration)) } else { String::new() };
+                ui.label(RichText::new(format!("{} – {}{len}", o.artist, o.title)).font(med(14.0)).color(pal().text));
+                let why = match row.why {
+                    ReviewWhy::LocalFile => "A local file in Spotify",
+                    ReviewWhy::NotFound => "Not found in the catalog",
+                    ReviewWhy::Unsure => "Maybe a different version",
+                };
+                ui.label(RichText::new(why).font(regular(12.0)).color(pal().text_muted));
+                let shown = match *pick {
+                    ReviewPick::Keep => "Keep as imported".to_string(),
+                    ReviewPick::Song(k) => row.candidates.get(k).map(song).unwrap_or_default(),
+                    ReviewPick::Remove => "Remove from playlist".to_string(),
+                };
+                egui::ComboBox::from_id_salt(("review", n)).selected_text(shown).width(560.0).show_ui(ui, |ui| {
+                    ui.selectable_value(pick, ReviewPick::Keep, "Keep as imported");
+                    for (k, t) in row.candidates.iter().enumerate() {
+                        ui.selectable_value(pick, ReviewPick::Song(k), song(t));
+                    }
+                    ui.selectable_value(pick, ReviewPick::Remove, "Remove from playlist");
+                });
+                ui.add_space(10.0);
+            }
+        });
+        ui.add_space(6.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Apply").clicked() {
+                apply = true;
+            }
+            if ui.button("Keep all").clicked() {
+                close = true;
+            }
+        });
+    });
+    if apply {
+        app.apply_import_review(ctx);
+    } else if close || modal.should_close() {
+        app.import_review = None;
+    }
+}
+
+/// The "Choose version" window: search YouTube and pick the exact video a song plays.
+fn choose_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some(c) = &mut app.choose else { return };
+    let (mut close, mut search, mut pick, mut reset) = (false, false, None, false);
+    let modal = egui::Modal::new(egui::Id::new("choose-version")).show(ctx, |ui| {
+        ui.set_width(460.0);
+        ui.label(RichText::new("Choose version").font(heavy(18.0)).color(pal().text));
+        ui.label(RichText::new(format!("{} – {}", c.track.all_artists(), c.track.title)).font(med(13.5)).color(pal().text_muted));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut c.query).desired_width(360.0).hint_text("Search YouTube"));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(c.results.is_some(), egui::Button::new("Search")).clicked() || enter {
+                search = true;
+            }
+        });
+        ui.add_space(8.0);
+        match &c.results {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Searching YouTube…").font(regular(13.0)).color(pal().text_muted));
+                });
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).font(regular(13.0)).color(pal().text_muted));
+            }
+            Some(Ok(list)) => {
+                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    for e in list {
+                        let picked = c.chosen.as_deref() == Some(e.id.as_str());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(330.0);
+                                ui.label(RichText::new(&e.title).font(med(14.0)).color(pal().text));
+                                let mut info = vec![e.channel.clone().or_else(|| e.uploader.clone()).unwrap_or_default()];
+                                if let Some(d) = e.duration {
+                                    info.push(crate::widgets::fmt_duration(d as u32));
+                                }
+                                if e.explicit == Some(true) {
+                                    info.push("Explicit".into());
+                                }
+                                ui.label(RichText::new(info.join(" · ")).font(regular(12.0)).color(pal().text_muted));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if picked {
+                                    ui.label(RichText::new("In use").font(med(12.5)).color(pal().text_muted));
+                                } else if ui.button("Use").clicked() {
+                                    pick = Some(e.id.clone());
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            }
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if c.chosen.is_some() && ui.button("Let Pulse choose").clicked() {
+                reset = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+    });
+    if search {
+        app.search_choices(ctx);
+    } else if let Some(v) = pick {
+        app.use_version(Some(v), ctx);
+    } else if reset {
+        app.use_version(None, ctx);
+    } else if close || modal.should_close() {
+        app.choose = None;
     }
 }
 
