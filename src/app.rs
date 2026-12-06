@@ -199,7 +199,26 @@ fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 
+/// Added times in list order, one second apart, the last song newest. Songs added all at
+/// once (an import, a new playlist) then still sort by "Recently added" like Spotify does.
+pub fn added_in_order(tracks: &[Track], newest: u64) -> HashMap<String, u64> {
+    let n = tracks.len() as u64;
+    tracks.iter().enumerate().map(|(i, t)| (t.id.clone(), newest.saturating_sub(n - 1 - i as u64))).collect()
+}
+
 impl LocalPlaylist {
+    /// Playlists from before `added_in_order` gave all their songs the same time, so
+    /// "Recently added" did nothing. Spreads those out in list order.
+    pub fn spread_tied_added(&mut self) {
+        let mut times = self.tracks.iter().filter_map(|t| self.added.get(&t.id));
+        if let Some(&first) = times.next()
+            && self.tracks.len() > 1
+            && times.all(|&t| t == first)
+        {
+            self.added = added_in_order(&self.tracks, first);
+        }
+    }
+
     /// Changes when the name or songs change: a public playlist is sent again then.
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
@@ -1158,7 +1177,8 @@ impl App {
         // A damaged save file (cut off by a crash or power cut) is recovered from the spare
         // copy or the newest backup, rather than starting over with an empty library.
         let main_file = crate::settings::library_file();
-        let (saved, load_note) = crate::backup::load(cc.storage.and_then(|s| s.get_string(STORAGE_KEY)), main_file.as_deref());
+        let (mut saved, load_note) = crate::backup::load(cc.storage.and_then(|s| s.get_string(STORAGE_KEY)), main_file.as_deref());
+        saved.playlists.iter_mut().for_each(LocalPlaylist::spread_tied_added);
         let themes = crate::themes::list();
         crate::i18n::set_language(saved.settings.language);
         crate::deezer::set_prefer_explicit(saved.settings.explicit);
@@ -3026,7 +3046,7 @@ impl App {
                 drop(ids);
                 let total = imp.tracks.len();
                 let tracks: Vec<Track> = imp.tracks.into_iter().map(|(t, _)| t).collect();
-                let added = tracks.iter().map(|t| (t.id.clone(), now)).collect();
+                let added = added_in_order(&tracks, now);
                 self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks, cover: None, added, ..Default::default() });
                 let i = self.saved.playlists.len() - 1;
                 self.import_open = false;
@@ -3158,9 +3178,9 @@ impl App {
 
     pub fn create_playlist(&mut self, name: String, first: Vec<Track>, ctx: &egui::Context) {
         let name = if name.trim().is_empty() { format!("My Playlist #{}", self.saved.playlists.len() + 1) } else { name.trim().to_string() };
-        let added = first.iter().map(|t| (t.id.clone(), now_unix())).collect();
         let mut seen = HashSet::new();
-        let tracks = first.into_iter().filter(|t| seen.insert(t.id.clone())).collect();
+        let tracks: Vec<Track> = first.into_iter().filter(|t| seen.insert(t.id.clone())).collect();
+        let added = added_in_order(&tracks, now_unix());
         self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks, cover: None, added, ..Default::default() });
         self.toast(&format!("Created “{name}”"), ctx);
         self.navigate(Route::Local(self.saved.playlists.len() - 1), ctx);
@@ -3407,7 +3427,7 @@ impl App {
             name = format!("{} ({n})", p.name);
             n += 1;
         }
-        let added = p.tracks.iter().map(|t| (t.id.clone(), now)).collect();
+        let added = added_in_order(&p.tracks, now);
         self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: p.tracks.clone(), cover: None, added, public_id: None, published: 0 });
         self.save_now = true;
         self.toast(&format!("{} “{name}”", crate::i18n::tr("Saved a copy:")), ctx);
@@ -4432,6 +4452,24 @@ mod share_tests {
         view.search = "zeb".into();
         assert_eq!(ids(apply_view(&list, &view, Some(&added), &genres)), ["a"]);
         assert_eq!(genre_chips(&list, &genres), ["Rap", "Pop"]);
+    }
+
+    #[test]
+    fn imported_songs_sort_by_recently_added() {
+        let list = vec![song("a", "A", "X", "1", 1), song("b", "B", "X", "1", 1), song("c", "C", "X", "1", 1)];
+        let view = ListView { sort: SortBy::RecentlyAdded, ..Default::default() };
+        let ids = |v: Vec<Track>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        let added = added_in_order(&list, 1000);
+        assert_eq!(ids(apply_view(&list, &view, Some(&added), &HashMap::new())), ["c", "b", "a"]);
+        // An old playlist where every song has the same time gets fixed on load.
+        let mut p = LocalPlaylist { tracks: list.clone(), added: list.iter().map(|t| (t.id.clone(), 500)).collect(), ..Default::default() };
+        p.spread_tied_added();
+        assert_eq!(ids(apply_view(&list, &view, Some(&p.added), &HashMap::new())), ["c", "b", "a"]);
+        assert_eq!(p.added["c"], 500);
+        // Real, different times are left alone.
+        let mut q = LocalPlaylist { tracks: list.clone(), added: HashMap::from([("a".into(), 9), ("b".into(), 1), ("c".into(), 5)]), ..Default::default() };
+        q.spread_tied_added();
+        assert_eq!(q.added["a"], 9);
     }
 
     #[test]
