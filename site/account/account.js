@@ -7,7 +7,11 @@
 (function () {
   "use strict";
   var ACCOUNTS = "https://pulse-accounts.y0hyotuube.workers.dev";
-  try { ACCOUNTS = localStorage.getItem("pulse-dev-accounts") || ACCOUNTS; } catch (e) {} // local testing only
+  // Local testing only: on the live site this would let anything that can write to this
+  // browser's storage send passwords to another server.
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+    try { ACCOUNTS = localStorage.getItem("pulse-dev-accounts") || ACCOUNTS; } catch (e) {}
+  }
   var KEY = "pulse-session";
   var TURNSTILE_SITE_KEY = "0x4AAAAAAF6OITIxlZXDQjk2"; // the same widget as the Ask box
   // On a local copy (localhost), Cloudflare's test key, which always passes, so the pages can be tried.
