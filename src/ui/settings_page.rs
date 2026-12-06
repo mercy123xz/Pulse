@@ -264,6 +264,11 @@ pub fn settings_page(app: &mut App, ui: &mut Ui) {
             app.setup = Some(crate::ui::setup::Setup::new());
         }
     });
+    row(ui, tr("Music info by Deezer"), "Song info, artwork and charts from Deezer. Audio from YouTube.", |ui| {
+        if ui.button(tr("Open")).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.deezer.com"));
+        }
+    });
 
     ui.add_space(30.0);
 
@@ -412,6 +417,26 @@ fn your_data_section(app: &mut App, ui: &mut Ui, ctx: &egui::Context) {
     ui.add_space(10.0);
     if list.is_empty() {
         ui.label(RichText::new(tr("No backups yet. The first one is made today.")).font(regular(12.5)).color(pal().text_faint));
+    } else {
+        // Deleting can't be undone: a second step says so before anything goes.
+        let ask_id = egui::Id::new("backups_confirm_delete");
+        if ui.data(|d| d.get_temp::<bool>(ask_id).unwrap_or(false)) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(tr("Delete all backups? This can't be undone. Your library stays.")).font(med(13.0)).color(pal().text));
+                if ui.add(egui::Button::new(tr("Delete")).corner_radius(14)).clicked() {
+                    let n = crate::backup::delete_all();
+                    app.toast(&format!("{} {n}", tr("Backups deleted:")), ctx);
+                    app.refresh_backups();
+                    ui.data_mut(|d| d.remove::<bool>(ask_id));
+                }
+                if ui.add(egui::Button::new(tr("Cancel")).corner_radius(14)).clicked() {
+                    ui.data_mut(|d| d.remove::<bool>(ask_id));
+                }
+            });
+        } else if ghost_button(ui, icon::TRASH, "Delete backups").clicked() {
+            ui.data_mut(|d| d.insert_temp(ask_id, true));
+        }
+        ui.add_space(6.0);
     }
     let all_id = egui::Id::new("backups_show_all");
     let show_all = ui.data(|d| d.get_temp::<bool>(all_id).unwrap_or(false));

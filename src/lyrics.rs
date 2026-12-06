@@ -19,7 +19,8 @@ const RETRY_MISSING_AFTER: u64 = 7 * 24 * 3600;
 /// - none/0: LRCLIB only (1.3.0 and older)
 /// - 2: LRCLIB, then Genius (the 12 Nov Genius builds; Genius was later removed)
 /// - 3: LRCLIB, then AZLyrics
-const CACHE_VERSION: u32 = 3;
+/// - 4: also by album on LRCLIB and featured artists on AZLyrics (Deezer's "HXG" songs)
+const CACHE_VERSION: u32 = 4;
 
 /// TEMPORARY: a step-by-step log of each lyrics lookup (cache, LRCLIB, AZLyrics), kept
 /// while the providers and cache are being tested. Written to
@@ -68,6 +69,8 @@ struct Record {
     instrumental: bool,
     #[serde(default)]
     duration: f32,
+    #[serde(default)]
+    album_name: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -256,15 +259,28 @@ fn fetch(t: &Track) -> Result<Option<Lyrics>, String> {
     }
     // 2. Search by title and artist; take the closest length.
     let list = request::<Vec<Record>>("/search", &[("track_name", &title), ("artist_name", &artist)])?.unwrap_or_default();
-    let best = list
-        .into_iter()
+    if let Some(best) = closest(list, t.duration, 8.0) {
+        return Ok(Some(from_record(best)));
+    }
+    // 3. Deezer sometimes files a song under another name for the artist ("HXG" for
+    // Homixide Gang): search by title and album, and only take the same album and length.
+    if album.is_empty() || t.duration == 0 {
+        return Ok(None);
+    }
+    let list = request::<Vec<Record>>("/search", &[("track_name", &title), ("album_name", &album)])?.unwrap_or_default();
+    let same_album = list.into_iter().filter(|r| crate::youtube::norm(&r.album_name) == crate::youtube::norm(&album)).collect();
+    Ok(closest(same_album, t.duration, 3.0).map(from_record))
+}
+
+/// The record with words closest to `duration` (within `slack` seconds); synced ones first.
+fn closest(list: Vec<Record>, duration: u32, slack: f32) -> Option<Record> {
+    list.into_iter()
         .filter(|r| r.synced_lyrics.is_some() || r.plain_lyrics.is_some() || r.instrumental)
-        .filter(|r| t.duration == 0 || r.duration == 0.0 || (r.duration - t.duration as f32).abs() <= 8.0)
+        .filter(|r| duration == 0 || r.duration == 0.0 || (r.duration - duration as f32).abs() <= slack)
         .min_by(|a, b| {
-            let d = |r: &Record| (r.duration - t.duration as f32).abs() - if r.synced_lyrics.is_some() { 3.0 } else { 0.0 };
+            let d = |r: &Record| (r.duration - duration as f32).abs() - if r.synced_lyrics.is_some() { 3.0 } else { 0.0 };
             d(a).total_cmp(&d(b))
-        });
-    Ok(best.map(from_record))
+        })
 }
 
 /// One LRCLIB request; `Ok(None)` when it has nothing.

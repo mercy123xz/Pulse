@@ -304,20 +304,10 @@ fn sidebar_items(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(14.0);
     nav_heading(ui, "Library");
-    let liked_n = app.saved.liked.len();
-    if nav_item_art(ui, Some(LIKED_ART), icon::HEART, "Liked Songs", app.route == Route::Liked, Some(liked_n)).clicked() {
+    // One row for everything you've liked; songs, albums, playlists and artists are tabs on its page.
+    let in_liked = LIKED_TABS.iter().any(|(r, _)| *r == app.route);
+    if nav_item_art(ui, Some(LIKED_ART), icon::HEART, "Liked", in_liked, Some(app.saved.liked.len())).clicked() && !in_liked {
         app.navigate(Route::Liked, &ctx);
-    }
-    let (albums_n, lists_n) = (app.saved.liked_albums.len(), app.saved.liked_playlists.len());
-    if nav_item(ui, icon::VINYL_RECORD, "Liked Albums", app.route == Route::LikedAlbums, Some(albums_n)).clicked() {
-        app.navigate(Route::LikedAlbums, &ctx);
-    }
-    if nav_item(ui, icon::PLAYLIST, "Liked Playlists", app.route == Route::LikedPlaylists, Some(lists_n)).clicked() {
-        app.navigate(Route::LikedPlaylists, &ctx);
-    }
-    let following_n = app.saved.followed_artists.len();
-    if nav_item(ui, icon::USER, "Your Artists", app.route == Route::FollowedArtists, Some(following_n)).clicked() {
-        app.navigate(Route::FollowedArtists, &ctx);
     }
     if nav_item(ui, icon::CLOCK_COUNTER_CLOCKWISE, "Recently Played", app.route == Route::Recent, None).clicked() {
         app.navigate(Route::Recent, &ctx);
@@ -370,13 +360,13 @@ fn sidebar_items(app: &mut App, ui: &mut Ui) {
             });
         });
     }
-    // Blossom-style themes: a big cover of the current song at the bottom of the sidebar.
-    let big_art = !compact && layout().now_playing_art == crate::theme::NowPlayingArt::SidebarLarge && app.current.is_some();
-    let art_h = if big_art { ui.available_width() + 12.0 } else { 0.0 };
-    // Room at the very bottom for the "Music info by Deezer" credit.
-    let credit_h = if compact { 44.0 } else { 52.0 };
+    // Blossom-style themes: a big cover of the current song at the bottom of the sidebar. In a
+    // short window it shrinks so the playlists keep most of the room, and goes when it'd be tiny.
+    let art_side = ui.available_width().min(ui.available_height() * 0.4);
+    let big_art = !compact && layout().now_playing_art == crate::theme::NowPlayingArt::SidebarLarge && app.current.is_some() && art_side >= 96.0;
+    let art_h = if big_art { art_side + 12.0 } else { 0.0 };
 
-    egui::ScrollArea::vertical().id_salt("sidebar_playlists").auto_shrink([false, true]).max_height((ui.available_height() - art_h - credit_h).max(40.0)).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("sidebar_playlists").auto_shrink([false, true]).max_height((ui.available_height() - art_h).max(40.0)).show(ui, |ui| {
         if app.saved.playlists.is_empty() && !compact {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -407,47 +397,34 @@ fn sidebar_items(app: &mut App, ui: &mut Ui) {
             });
         }
     });
-    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-        // Where the song info comes from: a footer row under a thin line, lined up with the
-        // rows above it (it used to sit in the top bar).
-        let tip = format!("{}\n{}", tr("Music info by Deezer"), "Song info, artwork and charts from Deezer. Audio from YouTube.");
-        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if compact { 36.0 } else { 34.0 }), Sense::click());
-        a11y(ui, &resp, egui::WidgetType::Link, || tr("Music info by Deezer").to_owned());
-        let hot = resp.hot();
-        if hot {
-            ui.painter().rect_filled(row, r_md(), pal().surface_hover);
-        }
-        if compact {
-            paint_icon(ui.painter(), row.center(), icon::INFO, regular(17.0), if hot { pal().text } else { pal().text_faint });
-        } else {
-            paint_icon(ui.painter(), pos2(row.left() + 22.0, row.center().y), icon::INFO, regular(16.0), if hot { pal().text_muted } else { pal().text_faint });
-            // "Music info by" quietly, "Deezer" a step brighter, like a credit.
-            let mut job = egui::text::LayoutJob::default();
-            let by = tr("Music info by Deezer");
-            let (lead, name) = by.rsplit_once(' ').unwrap_or(("", by));
-            job.append(&format!("{lead} "), 0.0, egui::TextFormat::simple(med(12.0), if hot { pal().text_muted } else { pal().text_faint }));
-            job.append(name, 0.0, egui::TextFormat::simple(semi(12.0), if hot { pal().text } else { pal().text_muted }));
-            let g = ui.painter().layout_job(job);
-            ui.painter().galley(pos2(row.left() + 44.0, row.center().y - g.size().y / 2.0), g, pal().text);
-            if hot {
-                paint_icon(ui.painter(), pos2(row.right() - 16.0, row.center().y), icon::ARROW_UP_RIGHT, regular(13.0), pal().text_muted);
-            }
-        }
-        // A thin line above it, like the edge of a footer.
-        ui.add_space(8.0);
-        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().hline(line.x_range().shrink(6.0), line.center().y, Stroke::new(1.0, pal().border));
-        if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.deezer.com"));
-        }
+    // The Deezer credit moved to Settings → About.
+    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
         if big_art && let Some(t) = app.current.clone() {
             ui.add_space(8.0);
-            let w = ui.available_width();
-            let (r, resp) = ui.allocate_exact_size(Vec2::splat(w), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::click());
             artwork(ui, r, t.art_big(), r_lg());
             a11y(ui, &resp, egui::WidgetType::Button, || format!("{}: {} by {}", tr("Now playing"), t.title, t.all_artists()));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 app.navigate(Route::Queue, &ctx);
+            }
+        }
+    });
+}
+
+/// The pages behind the sidebar's one "Liked" row, as tabs.
+const LIKED_TABS: [(Route, &str); 4] = [(Route::Liked, "Songs"), (Route::LikedAlbums, "Albums"), (Route::LikedPlaylists, "Playlists"), (Route::FollowedArtists, "Artists")];
+
+/// Songs · Albums · Playlists · Artists, with how many of each: pills over the liked pages.
+fn liked_tabs(app: &mut App, ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let s = &app.saved;
+    let counts = [s.liked.len(), s.liked_albums.len(), s.liked_playlists.len(), s.followed_artists.len()];
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for ((route, label), n) in LIKED_TABS.into_iter().zip(counts) {
+            if pill(ui, &format!("{} {n}", tr(label)), app.route == route).clicked() && app.route != route {
+                app.navigate(route, &ctx);
             }
         }
     });
@@ -490,10 +467,6 @@ fn nav_item_art(ui: &mut Ui, art: Option<&str>, glyph: &str, label: &str, select
         // Shorter words fit under the icons; the full name is in the tooltip.
         let full = tr(label);
         let short = tr(match label {
-            "Liked Songs" => "Liked",
-            "Liked Albums" => "Albums",
-            "Liked Playlists" => "Lists",
-            "Your Artists" => "Artists",
             "Recently Played" => "Recent",
             "Local Files" => "Files",
             "Create playlist" => "New",
@@ -1019,11 +992,13 @@ fn page(app: &mut App, ui: &mut Ui) {
             }
         }
         Route::Liked => {
+            liked_tabs(app, ui);
             let tracks = app.liked_snapshot();
             let sub = song_count(tracks.len());
             local_collection(app, ui, "Liked Songs", &sub, icon::HEART, &tracks, None);
         }
         Route::LikedAlbums => {
+            liked_tabs(app, ui);
             page_title(ui, "Liked Albums", None);
             let list = app.saved.liked_albums.clone();
             if list.is_empty() {
@@ -1033,6 +1008,7 @@ fn page(app: &mut App, ui: &mut Ui) {
             }
         }
         Route::FollowedArtists => {
+            liked_tabs(app, ui);
             page_title(ui, "Your Artists", None);
             let list = app.saved.followed_artists.clone();
             if list.is_empty() {
@@ -1042,6 +1018,7 @@ fn page(app: &mut App, ui: &mut Ui) {
             }
         }
         Route::LikedPlaylists => {
+            liked_tabs(app, ui);
             page_title(ui, "Liked Playlists", None);
             let list = app.saved.liked_playlists.clone();
             if list.is_empty() {

@@ -215,6 +215,11 @@ fn load_from(saved: Option<String>, main_file: Option<&Path>, spare: &Path, back
     (Saved::default(), Some("Your library file was damaged and there was no backup to restore. A copy of it was kept in the backups folder.".into()))
 }
 
+/// Deletes every backup listed in Settings (the library and its spare copy stay). Returns how many went.
+pub fn delete_all() -> usize {
+    list().iter().filter(|b| std::fs::remove_file(&b.path).is_ok()).count()
+}
+
 /// All backups, newest first.
 pub fn list() -> Vec<Info> {
     let mut out: Vec<Info> = std::fs::read_dir(dir()).map(|rd| rd.flatten().filter_map(|e| info(&e.path())).collect()).unwrap_or_default();

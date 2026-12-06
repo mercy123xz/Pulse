@@ -992,6 +992,8 @@ pub struct App {
     autoplay_for: Option<String>,
     /// Queue ran out while similar songs were still loading: play them when they arrive.
     advance_when_autoplay_arrives: bool,
+    /// A lookup found nothing new: when to try again (it used to never try again).
+    autoplay_retry_at: Option<Instant>,
     /// Songs added by autoplay (shown under their own heading in the queue).
     pub autoplay_ids: HashSet<String>,
     /// The song you picked that autoplay is playing songs like.
@@ -1219,6 +1221,7 @@ impl App {
             autoplay_rx: None,
             autoplay_for: None,
             advance_when_autoplay_arrives: false,
+            autoplay_retry_at: None,
             autoplay_ids: HashSet::new(),
             radio_seed: None,
             radio_pool: VecDeque::new(),
@@ -3800,7 +3803,7 @@ impl App {
         if on_radio && !self.radio_pool.is_empty() && self.queue_more_autoplay() > 0 {
             return;
         }
-        if self.autoplay_for.as_deref() == Some(cur.id.as_str()) {
+        if self.autoplay_for.as_deref() == Some(cur.id.as_str()) || self.autoplay_retry_at.is_some_and(|t| Instant::now() < t) {
             return;
         }
         self.autoplay_for = Some(cur.id.clone());
@@ -3876,11 +3879,17 @@ impl App {
             self.radio_pool = picks.into_iter().map(|p| p.track).collect();
         }
         let added = self.queue_more_autoplay();
+        // Nothing new (offline, or every pick already played): look again in a minute.
+        self.autoplay_retry_at = (added == 0).then(|| Instant::now() + Duration::from_secs(60));
+        if added == 0 {
+            self.autoplay_for = None;
+        }
         if self.advance_when_autoplay_arrives {
             self.advance_when_autoplay_arrives = false;
             if added > 0 {
                 self.next(ctx);
             } else {
+                self.toast("Couldn't find songs like this one. Try Next again in a minute.", ctx);
                 self.audio.stop();
                 self.needs_load = true;
             }

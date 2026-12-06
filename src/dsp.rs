@@ -89,6 +89,13 @@ impl TrackCtl {
     }
 }
 
+/// A fade's progress (0–1) as a volume, on an equal-power curve: halfway through a crossfade
+/// both songs play at about 71%, so the overlap stays as loud as one song (a straight line
+/// put both at 50%, a dip you could hear).
+fn fade_curve(progress: f32) -> f32 {
+    (progress.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin()
+}
+
 /// Below this level (about -50 dB) a frame counts as silence.
 const SILENCE: f32 = 0.003;
 /// How often (in frames) the processor checks for new settings and fade commands.
@@ -314,7 +321,7 @@ impl<S: Source> Processor<S> {
             }
         }
         if self.gain != 1.0 {
-            let g = self.gain.clamp(0.0, 1.0);
+            let g = fade_curve(self.gain);
             self.frame.iter_mut().for_each(|s| *s *= g);
         }
         true
@@ -373,6 +380,16 @@ mod tests {
 
     fn rms(v: &[f32]) -> f32 {
         (v.iter().map(|s| s * s).sum::<f32>() / v.len() as f32).sqrt()
+    }
+
+    #[test]
+    fn crossfade_keeps_the_loudness_even() {
+        assert_eq!((fade_curve(0.0), fade_curve(1.0)), (0.0, 1.0));
+        for i in 0..=10 {
+            let t = i as f32 / 10.0;
+            let (out, inn) = (fade_curve(1.0 - t), fade_curve(t));
+            assert!((out * out + inn * inn - 1.0).abs() < 1e-5, "at {t}: {out} + {inn}");
+        }
     }
 
     fn run(freq: f32, effects: Effects) -> Vec<f32> {
