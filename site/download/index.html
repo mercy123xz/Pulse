@@ -57,14 +57,16 @@ a:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 3px; bo
   <p class="note"><a href="../">Back to the Pulse website</a> · <a href="../docs/">Docs</a></p>
 </main>
 <script>
-// Installers are hosted on this site. latest.json says which version is current.
+// latest.json says which version is current and links its installer on GitHub.
 fetch("/latest.json", { cache: "no-store" }).then(r => r.json()).catch(() => ({})).then(m => {
   const v = m.version ? " " + m.version : "";
+  const url = m.installer || "/PulseSetup.exe";
+  document.getElementById("manual").href = url;
   document.getElementById("title").textContent = "Downloading Pulse" + v;
   document.getElementById("status").textContent = "Pulse" + v + " should be downloading now. If it isn't, use the button below.";
   document.getElementById("manual").textContent = "Download Pulse" + v;
   document.title = "Downloading Pulse" + v;
-  window.location.href = "/PulseSetup.exe";
+  window.location.href = url;
 });
 </script>
 
