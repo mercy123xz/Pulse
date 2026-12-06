@@ -114,6 +114,15 @@ pub fn spotify_track_ids(text: &str) -> Vec<String> {
     ids
 }
 
+/// Whether a catalog song's title could be this song: the same title, or a shared word of
+/// four letters or more, brackets included ("Love You Always (Starfire)" and "Starfire").
+fn title_overlaps(original: &str, candidate: &str) -> bool {
+    use crate::youtube::norm;
+    const COMMON: [&str; 8] = ["feat", "with", "remix", "version", "edit", "remastered", "live", "from"];
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).map(norm).filter(|w| w.len() >= 4 && !COMMON.contains(&w.as_str())).collect::<std::collections::HashSet<_>>();
+    crate::deezer::same_title(original, candidate) || !words(original).is_disjoint(&words(candidate))
+}
+
 /// Songs that are local files in someone's Spotify, each with where it is in the text.
 /// Spotify can't share them, but their link names them:
 /// open.spotify.com/local/Artist/Album/Title/seconds.
@@ -261,9 +270,13 @@ pub fn run(url: &str, progress: &Arc<Mutex<Progress>>, cancel: &AtomicBool) -> R
         }
         set("Finding versions to choose from…", k, n);
         let q = format!("{} {}", r.original.artist, crate::youtube::core_title(&r.original.title));
-        r.candidates = crate::deezer::search(&q).map(|s| s.tracks.into_iter().take(6).collect()).unwrap_or_default();
+        let now = tracks[r.index].0.id.clone();
+        let found = crate::deezer::search(&q).map(|s| s.tracks).unwrap_or_default();
+        r.candidates = found.into_iter().filter(|t| t.id != now && title_overlaps(&r.original.title, &t.title)).take(6).collect();
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
+    // Nothing better to offer: no need to ask.
+    review.retain(|r| !r.candidates.is_empty());
     set("Done", total, total);
     Ok(Imported { name, owner: None, tracks, matched, note, review })
 }
@@ -742,6 +755,14 @@ mod tests {
         assert!(tracks[1].title.is_none());
         assert_eq!(split_sc_title("Bottles Poppin - Superr", "RAP"), ("Bottles Poppin".into(), "Superr".into()));
         assert!(parse_soundcloud_page("<html>nothing</html>").is_err());
+    }
+
+    #[test]
+    fn review_choices_need_a_matching_title() {
+        assert!(title_overlaps("Love You Always (Starfire)", "Starfire"));
+        assert!(title_overlaps("ABYSS (THE PARTY NEVER ENDS!)", "The Party Never Ends"));
+        assert!(!title_overlaps("Z Nation", "Lucid Dreams"));
+        assert!(!title_overlaps("Purple Moncler", "Robbery"));
     }
 
     #[test]

@@ -3114,6 +3114,9 @@ impl App {
                 ReviewPick::Remove => remove.push(i),
                 ReviewPick::Song(k) => {
                     let Some(new) = row.candidates.get(k) else { continue };
+                    if p.tracks[i].id == new.id {
+                        continue;
+                    }
                     if p.tracks.iter().any(|t| t.id == new.id) {
                         // Already in the playlist: don't add it twice.
                         remove.push(i);
