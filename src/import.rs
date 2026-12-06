@@ -114,6 +114,16 @@ pub fn spotify_track_ids(text: &str) -> Vec<String> {
     ids
 }
 
+/// Whether a catalog song could be this song: by one of its artists with a title that
+/// overlaps, or under another name with the very same title and length (a re-upload).
+fn could_be(original: &Item, t: &Track) -> bool {
+    use crate::youtube::norm;
+    let theirs = norm(&t.all_artists());
+    let same_artist = original.artist.split([',', '&']).map(norm).any(|a| a.len() >= 2 && (theirs.contains(&a) || a.contains(&theirs)));
+    let same_song = crate::deezer::same_title(&original.title, &t.title) && original.duration > 0 && t.duration.abs_diff(original.duration) <= 5;
+    (same_artist && title_overlaps(&original.title, &t.title)) || same_song
+}
+
 /// Whether a catalog song's title could be this song: the same title, or a shared word of
 /// four letters or more, brackets included ("Love You Always (Starfire)" and "Starfire").
 fn title_overlaps(original: &str, candidate: &str) -> bool {
@@ -272,7 +282,7 @@ pub fn run(url: &str, progress: &Arc<Mutex<Progress>>, cancel: &AtomicBool) -> R
         let q = format!("{} {}", r.original.artist, crate::youtube::core_title(&r.original.title));
         let now = tracks[r.index].0.id.clone();
         let found = crate::deezer::search(&q).map(|s| s.tracks).unwrap_or_default();
-        r.candidates = found.into_iter().filter(|t| t.id != now && title_overlaps(&r.original.title, &t.title)).take(6).collect();
+        r.candidates = found.into_iter().filter(|t| t.id != now && could_be(&r.original, t)).take(6).collect();
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
     // Nothing better to offer: no need to ask.
@@ -755,6 +765,16 @@ mod tests {
         assert!(tracks[1].title.is_none());
         assert_eq!(split_sc_title("Bottles Poppin - Superr", "RAP"), ("Bottles Poppin".into(), "Superr".into()));
         assert!(parse_soundcloud_page("<html>nothing</html>").is_err());
+    }
+
+    #[test]
+    fn review_choices_need_the_artist_or_the_same_song() {
+        let item = |artist: &str, title: &str, duration| Item { artist: artist.into(), title: title.into(), duration, ..Default::default() };
+        let track = |artist: &str, title: &str, duration| Track { title: title.into(), duration, artist: crate::deezer::ArtistRef { name: artist.into(), ..Default::default() }, ..Default::default() };
+        assert!(could_be(&item("Juice WRLD", "ABYSS (THE PARTY NEVER ENDS!)", 195), &track("Juice WRLD", "The Party Never Ends", 140)));
+        assert!(could_be(&item("novaly", "Rental", 253), &track("kk8", "Rental", 253)), "same title and length");
+        assert!(!could_be(&item("Fairview", "Starfire (Love You Always)", 227), &track("Whitney Houston", "I Will Always Love You", 271)));
+        assert!(!could_be(&item("paulys x", "Moonlight", 179), &track("XXXTENTACION", "Moonlight", 135)), "same title, other song");
     }
 
     #[test]
