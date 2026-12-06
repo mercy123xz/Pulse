@@ -2,19 +2,19 @@
 Works on any 64-bit Windows 10 or 11 PC.
 
 ## Pulse 1.6.1
-<!-- x: quiet -->
+<!-- x: skip -->
 
 **Fixes**
-- Fewer wrong versions: songs from live albums and censored versions no longer win over the song you picked.
-- Lyrics show for more songs, including songs Deezer lists under another name for the artist.
-- Autoplay at the end of the queue tries again when it found nothing, instead of stopping.
-- Crossfade is smoother: the two songs overlap at an even volume, with no dip in the middle.
+- Live albums and censored versions no longer play in place of the song you picked.
+- More songs have lyrics. This includes songs that Deezer lists under a different artist name.
+- At the end of the queue, autoplay tries again if it finds nothing. Before, it stopped.
+- Crossfade keeps the same volume through the change, so you no longer hear a dip between songs.
 
 **Changes**
-- Liked songs, albums, playlists and artists are one Liked page with tabs.
-- The cover in the sidebar gets smaller in a small window, so your playlists have room.
-- Settings → Your data can delete your backups.
-- The "Music info by Deezer" credit moved to Settings.
+- Liked songs, albums, playlists and artists are now on one Liked page, with a tab for each.
+- In a small window, the cover in the sidebar is smaller, so your playlists have more room.
+- You can delete your backups in Settings → Your data.
+- The "Music info by Deezer" credit is now in Settings.
 
 ## Pulse 1.6
 <!-- x: quiet -->
