@@ -1,9 +1,9 @@
 {
-    "version":  "1.6.0",
-    "installer":  "https://github.com/mercy123xz/Pulse/releases/download/v1.6.0/PulseSetup-1.6.0.exe",
-    "name":  "PulseSetup-1.6.0.exe",
-    "size":  11309400,
-    "sha256":  "19084aa2780a903c33190ebc37faa8061d71e038eb6131cb1d748d4b53058a39",
-    "signature":  "B+9Hq9nvE1mfDNFJczlHLmOpczUukBlA7dez49r5Qi1tRWtU5KVfUsmyw4HlnEF2KKA6thXtVFxLm4Pphq2QBQ==",
+    "version":  "1.6.1",
+    "installer":  "https://github.com/mercy123xz/Pulse/releases/download/v1.6.1/PulseSetup-1.6.1.exe",
+    "name":  "PulseSetup-1.6.1.exe",
+    "size":  11344416,
+    "sha256":  "ca1633a780d0284885f52bbe8767bbff29c3dca233b81b2c28b51c192b5610e3",
+    "signature":  "NCU5WuCTuE4oMDJFNg++o0s5OCmEGF/Cl/0IxgBwuzxd/zHgKpDDLH8whBwz3agoW7I+kF4pdVa2Nvt6LuPyAw==",
     "page":  "https://listen2pulse.pages.dev/download/"
 }
