@@ -62,6 +62,12 @@ strip = true
 inherits = "release"
 lto = false
 codegen-units = 16
+# Most of the build time is Pulse's own code (the libraries come from the cache). Light
+# optimization there; the libraries (audio decoding) stay fully optimized.
+opt-level = 1
+
+[profile.fast.package."*"]
+opt-level = 3
 
 # Make debug builds play audio smoothly (decoding is slow without optimizations)
 [profile.dev.package."*"]
