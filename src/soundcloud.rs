@@ -213,7 +213,7 @@ pub fn open(tools: &Tools, url: &str, track: &Track) -> Result<StreamSource, Str
     let path = serde_json::from_str::<Done>(&json).ok().and_then(|d| d.requested_downloads.into_iter().next()).and_then(|s| s.filepath).map(std::path::PathBuf::from);
     let duration = serde_json::from_str::<Done>(&json).ok().and_then(|d| d.duration);
     let path = path.filter(|p| p.metadata().is_ok_and(|m| m.len() > 0)).ok_or("SoundCloud didn't give a file for this track.")?;
-    if youtube::is_wrong_video(track, &json) {
+    if !crate::custom::is_custom(&track.id) && youtube::is_wrong_video(track, &json) {
         let _ = std::fs::remove_file(&path);
         return Err("That SoundCloud track isn't this song.".into());
     }

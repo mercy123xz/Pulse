@@ -2991,6 +2991,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
     restore_dialog(app, ctx);
     credits_dialog(app, ctx);
     choose_dialog(app, ctx);
+    add_custom_dialog(app, ctx);
     import_review_dialog(app, ctx);
     import_dialog(app, ctx);
     online::account_dialog(app, ctx);
@@ -3296,8 +3297,10 @@ fn import_review_dialog(app: &mut App, ctx: &egui::Context) {
 
 /// The "Choose version" window: search YouTube and pick the exact video a song plays.
 fn choose_dialog(app: &mut App, ctx: &egui::Context) {
+    let previewing = app.preview.as_ref().map(|p| p.video.clone());
     let Some(c) = &mut app.choose else { return };
     let (mut close, mut search, mut pick, mut reset) = (false, false, None, false);
+    let mut preview: Option<(String, Option<f64>)> = None;
     let modal = egui::Modal::new(egui::Id::new("choose-version")).show(ctx, |ui| {
         ui.set_width(460.0);
         ui.label(RichText::new("Choose version").font(heavy(18.0)).color(pal().text));
@@ -3326,8 +3329,19 @@ fn choose_dialog(app: &mut App, ctx: &egui::Context) {
                     for e in list {
                         let picked = c.chosen.as_deref() == Some(e.id.as_str());
                         ui.horizontal(|ui| {
+                            // The video's picture, with a button to hear a short part of it.
+                            let (art, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                            artwork(ui, art, Some(&format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", e.id)), CornerRadius::same(6));
+                            let on = previewing.as_deref() == Some(e.id.as_str());
+                            if on || resp.hovered() {
+                                ui.painter().rect_filled(art, CornerRadius::same(6), Color32::from_black_alpha(140));
+                                paint_icon(ui.painter(), art.center(), if on { icon::STOP } else { icon::PLAY }, filled_icon(20.0), Color32::WHITE);
+                            }
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr(if on { "Stop preview" } else { "Play a short preview" })).clicked() {
+                                preview = Some((e.id.clone(), e.duration));
+                            }
                             ui.vertical(|ui| {
-                                ui.set_width(330.0);
+                                ui.set_width(270.0);
                                 ui.label(RichText::new(&e.title).font(med(14.0)).color(pal().text));
                                 let mut info = vec![e.channel.clone().or_else(|| e.uploader.clone()).unwrap_or_default()];
                                 if let Some(d) = e.duration {
@@ -3363,14 +3377,82 @@ fn choose_dialog(app: &mut App, ctx: &egui::Context) {
             });
         });
     });
+    if let Some((video, length)) = preview {
+        app.toggle_preview(&video, length, ctx);
+    }
     if search {
+        app.stop_preview();
         app.search_choices(ctx);
     } else if let Some(v) = pick {
+        app.stop_preview();
         app.use_version(Some(v), ctx);
     } else if reset {
+        app.stop_preview();
         app.use_version(None, ctx);
     } else if close || modal.should_close() {
+        app.stop_preview();
         app.choose = None;
+    }
+}
+
+/// The "Add custom song" window: paste a YouTube or SoundCloud link, check what was found, add it.
+fn add_custom_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some(a) = &mut app.add_custom else { return };
+    let (mut close, mut read, mut add) = (false, false, false);
+    let modal = egui::Modal::new(egui::Id::new("add-custom")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        ui.label(RichText::new(tr("Add custom song")).font(heavy(18.0)).color(pal().text));
+        ui.label(RichText::new(tr("Paste a YouTube or SoundCloud link, like an unreleased song.")).font(regular(12.5)).color(pal().text_muted));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut a.link).desired_width(330.0).hint_text("https://…"));
+            if !field.has_focus() && a.link.is_empty() && a.found.is_none() && !a.busy {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(!a.busy && !a.link.trim().is_empty(), egui::Button::new(tr("Find"))).clicked() || (enter && !a.busy) {
+                read = true;
+            }
+        });
+        ui.add_space(8.0);
+        if a.busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(tr("Reading the link…")).font(regular(13.0)).color(pal().text_muted));
+            });
+        }
+        if let Some(e) = &a.error {
+            ui.label(RichText::new(tr(e)).font(regular(13.0)).color(pal().text_muted));
+        }
+        if let Some(t) = &a.found {
+            ui.horizontal(|ui| {
+                let (art, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+                artwork(ui, art, t.art_small(), CornerRadius::same(8));
+                ui.vertical(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut a.title).desired_width(320.0).hint_text(tr("Title")));
+                    ui.add(egui::TextEdit::singleline(&mut a.artist).desired_width(320.0).hint_text(tr("Artist")));
+                    if t.duration > 0 {
+                        ui.label(RichText::new(crate::widgets::fmt_duration(t.duration)).font(regular(12.0)).color(pal().text_muted));
+                    }
+                });
+            });
+        }
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add_enabled(a.found.is_some() && !a.title.trim().is_empty(), egui::Button::new(tr("Add to playlist"))).clicked() {
+                add = true;
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                close = true;
+            }
+        });
+    });
+    if add {
+        app.add_custom_song(ctx);
+    } else if read {
+        app.read_custom_link(ctx);
+    } else if close || modal.should_close() {
+        app.add_custom = None;
     }
 }
 

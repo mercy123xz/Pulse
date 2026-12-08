@@ -1432,6 +1432,12 @@ fn audio_source_for(tools: &Tools, video_id: &str, quality: Quality, track: Opti
     Ok(src)
 }
 
+/// Audio for a short try-out of one video ("Choose version"): no song to check it against.
+pub fn preview_source(video_id: &str) -> Result<StreamSource, String> {
+    let tools = ensure_tools(&|_| {})?;
+    audio_source_for(&tools, video_id, Quality::Low, None)
+}
+
 /// Everything needed to play `track` from YouTube. `known_video` skips the search
 /// when Pulse already knows which video it is. Returns the source and the video id.
 /// `discover_soundcloud`: when YouTube has nothing, also search SoundCloud (which downloads the
@@ -1441,6 +1447,17 @@ pub fn resolve(track: &Track, known_video: Option<String>, quality: Quality, dis
     // A song fix names its video on purpose: that one isn't second-guessed.
     let checked = crate::fixes::video(&track.id).is_none().then_some(track);
     let attempt = |status: &dyn Fn(&str)| -> Result<(StreamSource, String), String> {
+        // A custom song is its link: no search, no title check, and no other song instead.
+        if let Some(video) = crate::custom::video_of(&track.id) {
+            status("Loading audio…");
+            return match crate::soundcloud::url_of(&video) {
+                Some(url) => crate::soundcloud::open(&tools, url, track).map(|mut src| {
+                    src.notice = Some("Playing from SoundCloud".into());
+                    (src, video.clone())
+                }),
+                None => audio_source_for(&tools, &video, quality, None).map(|src| (src, video.clone())),
+            };
+        }
         if let Some(id) = &known_video {
             if let Some(url) = crate::soundcloud::url_of(id) {
                 status("Loading audio from SoundCloud…");

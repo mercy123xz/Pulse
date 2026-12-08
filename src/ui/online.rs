@@ -381,6 +381,10 @@ fn submit_dialog(app: &mut App, ctx: &egui::Context) {
 /// Under the header of your own playlist: make it public, or its link and "Make private".
 pub fn publish_row(app: &mut App, ui: &mut Ui, i: usize) {
     if !account::available() {
+        if ghost_button(ui, icon::PLUS, "Add custom song").clicked() {
+            app.open_add_custom(i);
+        }
+        ui.add_space(6.0);
         return;
     }
     let ctx = ui.ctx().clone();
@@ -421,6 +425,9 @@ pub fn publish_row(app: &mut App, ui: &mut Ui, i: usize) {
                     ui.label(RichText::new(format!("{local} {}", tr("songs from your computer aren't shared"))).font(regular(12.0)).color(pal().text_faint));
                 }
             }
+        }
+        if ghost_button(ui, icon::PLUS, "Add custom song").clicked() {
+            app.open_add_custom(i);
         }
     });
     ui.add_space(6.0);

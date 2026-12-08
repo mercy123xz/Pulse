@@ -886,6 +886,34 @@ pub struct ChooseVersion {
     rx: Option<Receiver<Result<Vec<crate::youtube::SearchEntry>, String>>>,
 }
 
+/// The "Add custom song" window: a pasted YouTube or SoundCloud link, and what it turned out to be.
+pub struct AddCustom {
+    /// The playlist the song goes into.
+    pub playlist: usize,
+    pub link: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// The song found at the link; the title and artist below can be changed before adding.
+    pub found: Option<Track>,
+    pub title: String,
+    pub artist: String,
+    rx: Option<Receiver<Result<Track, String>>>,
+}
+
+/// A short try-out of a "Choose version" result, played on its own so the queue is untouched.
+pub struct Preview {
+    pub video: String,
+    /// Where in the video the try-out starts (the intro is skipped).
+    start: Duration,
+    seeked: bool,
+    began: Instant,
+    /// The main player was playing and is paused meanwhile.
+    resume_main: bool,
+}
+
+/// How long a try-out plays.
+const PREVIEW_LENGTH: Duration = Duration::from_secs(15);
+
 /// Keeps an imported song's known video when Deezer finds its proper id.
 fn copy_rematched_video(ids: &Mutex<HashMap<String, String>>, old: &str, new: &str) {
     let mut ids = ids.lock().unwrap();
@@ -1063,6 +1091,11 @@ pub struct App {
     credits_rx: Option<Receiver<Result<crate::deezer::Credits, String>>>,
     /// "Choose version" window.
     pub choose: Option<ChooseVersion>,
+    /// "Add custom song" window.
+    pub add_custom: Option<AddCustom>,
+    /// The try-out playing in "Choose version", and the player it uses (opened on first use).
+    pub preview: Option<Preview>,
+    preview_engine: Option<AudioEngine>,
     /// Featured-artist lookups: waiting, and results coming back.
     featured_queue: std::collections::VecDeque<u64>,
     featured_busy: bool,
@@ -1286,6 +1319,9 @@ impl App {
             credits: None,
             credits_rx: None,
             choose: None,
+            add_custom: None,
+            preview: None,
+            preview_engine: None,
             cache_size: None,
             trim_memory_at: None,
             idle_trim_at: Instant::now(),
@@ -1853,6 +1889,7 @@ impl App {
             self.trim_page_cache();
         }
         self.receive_credits();
+        self.update_preview(ctx);
         self.receive_artist_lookup(ctx);
         self.receive_popular_searches();
         self.receive_account(ctx);
@@ -2954,7 +2991,7 @@ impl App {
         const WEEK: u64 = 7 * 86_400;
         let now = now_unix();
         for t in tracks.iter().take(60) {
-            if crate::local::is_local(&t.id) || self.views_pending.contains(&t.id) || self.views_failed.contains(&t.id) {
+            if crate::local::is_local(&t.id) || crate::custom::is_custom(&t.id) || self.views_pending.contains(&t.id) || self.views_failed.contains(&t.id) {
                 continue;
             }
             if self.saved.views.get(&t.id).is_some_and(|(_, at)| now.saturating_sub(*at) < WEEK) {
@@ -4045,6 +4082,120 @@ impl App {
         self.highlight = Some((t.id.clone(), now));
     }
 
+    /// Opens "Add custom song" for the playlist at `playlist`.
+    pub fn open_add_custom(&mut self, playlist: usize) {
+        self.add_custom = Some(AddCustom { playlist, link: String::new(), busy: false, error: None, found: None, title: String::new(), artist: String::new(), rx: None });
+    }
+
+    /// Reads the pasted link in the background.
+    pub fn read_custom_link(&mut self, ctx: &egui::Context) {
+        let Some(a) = &mut self.add_custom else { return };
+        match crate::custom::parse(&a.link) {
+            Err(e) => a.error = Some(e),
+            Ok(link) => {
+                let (tx, rx) = channel();
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::custom::fetch(&link));
+                    ctx2.request_repaint();
+                });
+                (a.busy, a.error, a.found, a.rx) = (true, None, None, Some(rx));
+            }
+        }
+    }
+
+    /// Puts the found song into its playlist.
+    pub fn add_custom_song(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.add_custom.take() else { return };
+        let Some(mut t) = a.found else { return };
+        if !a.title.trim().is_empty() {
+            t.title = a.title.trim().to_string();
+        }
+        if !a.artist.trim().is_empty() {
+            t.artist.name = a.artist.trim().to_string();
+        }
+        let Some(p) = self.saved.playlists.get_mut(a.playlist) else { return };
+        let msg = if p.tracks.iter().any(|x| x.id == t.id) {
+            format!("Already in “{}”", p.name)
+        } else {
+            p.added.insert(t.id.clone(), now_unix());
+            p.tracks.push(t);
+            format!("Added to “{}”", p.name)
+        };
+        self.save_now = true;
+        self.toast(&msg, ctx);
+    }
+
+    /// Starts or stops a short try-out of a YouTube video (from "Choose version").
+    pub fn toggle_preview(&mut self, video: &str, length: Option<f64>, ctx: &egui::Context) {
+        if self.preview.as_ref().is_some_and(|p| p.video == video) {
+            self.stop_preview();
+            return;
+        }
+        self.stop_preview();
+        let resume_main = self.current.is_some() && !self.audio.is_paused();
+        if resume_main {
+            self.audio.pause();
+        }
+        let engine = self.preview_engine.get_or_insert_with(AudioEngine::new);
+        engine.set_volume(self.saved.volume);
+        let id = video.to_string();
+        let len = Duration::from_secs_f64(length.filter(|l| l.is_finite() && *l > 0.0).unwrap_or(180.0));
+        // Past the intro, but far enough from the end for the whole try-out.
+        let start = len.mul_f32(0.3).min(len.saturating_sub(PREVIEW_LENGTH + Duration::from_secs(5))).min(Duration::from_secs(60));
+        engine.load(
+            &format!("preview:{video}"),
+            len,
+            Box::new(move |status| {
+                status("Loading preview…");
+                crate::youtube::preview_source(&id)
+            }),
+            false,
+            ctx.clone(),
+        );
+        self.preview = Some(Preview { video: video.to_string(), start, seeked: false, began: Instant::now(), resume_main });
+    }
+
+    pub fn stop_preview(&mut self) {
+        if let Some(p) = self.preview.take() {
+            if let Some(e) = &self.preview_engine {
+                e.stop();
+            }
+            if p.resume_main && self.current.is_some() {
+                self.audio.play();
+            }
+        }
+    }
+
+    /// Moves a try-out along (called every frame): jumps past the intro, and ends it.
+    fn update_preview(&mut self, ctx: &egui::Context) {
+        let Some(p) = &mut self.preview else { return };
+        let Some(e) = &self.preview_engine else { return };
+        let state = e.load_state();
+        let over = match &state {
+            LoadState::Failed(_) => true,
+            LoadState::Ready => {
+                if !p.seeked {
+                    p.seeked = true;
+                    e.seek(p.start);
+                }
+                e.finished() || (p.seeked && e.position() >= p.start + PREVIEW_LENGTH)
+            }
+            _ => false,
+        } || p.began.elapsed() > Duration::from_secs(60 + PREVIEW_LENGTH.as_secs());
+        // The window was closed, or something else started playing.
+        let orphaned = self.choose.is_none();
+        if let LoadState::Failed(msg) = &state {
+            let msg = msg.clone();
+            self.toast(&msg, ctx);
+        }
+        if over || orphaned {
+            self.stop_preview();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
     /// Opens "Choose version" for a song and searches YouTube for it.
     pub fn open_choose(&mut self, t: Track, ctx: &egui::Context) {
         let query = format!("{} {}", t.all_artists(), t.title);
@@ -4112,6 +4263,20 @@ impl App {
 
     /// Checks whether credits finished loading (called every frame).
     pub fn receive_credits(&mut self) {
+        if let Some(a) = &mut self.add_custom
+            && let Some(rx) = &a.rx
+            && let Ok(r) = rx.try_recv()
+        {
+            a.busy = false;
+            a.rx = None;
+            match r {
+                Ok(t) => {
+                    (a.title, a.artist) = (t.title.clone(), t.artist.name.clone());
+                    a.found = Some(t);
+                }
+                Err(e) => a.error = Some(e),
+            }
+        }
         if let Some(c) = &mut self.choose
             && let Some(rx) = &c.rx
             && let Ok(r) = rx.try_recv()
