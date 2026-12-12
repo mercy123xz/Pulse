@@ -279,6 +279,35 @@ pub fn now_unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// The local month (1–12) and hour (0–23), from Windows when possible.
+pub fn local_clock() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            dow: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            ms: u16,
+        }
+        unsafe extern "system" {
+            fn GetLocalTime(t: *mut SystemTime);
+        }
+        let mut t = SystemTime { year: 0, month: 1, dow: 0, day: 0, hour: 12, minute: 0, second: 0, ms: 0 };
+        // SAFETY: GetLocalTime only writes the struct we pass.
+        unsafe { GetLocalTime(&mut t) };
+        (t.month as u32, t.hour as u32)
+    }
+    #[cfg(not(windows))]
+    {
+        (crate::account::today().1, ((now_unix() / 3600) % 24) as u32)
+    }
+}
+
 /// Every typed word is found in the song's title, artists or album: as part of a word
 /// ("lil" finds "Lil Baby"), or with one letter wrong in longer words ("beyonse").
 pub fn track_matches(t: &Track, words: &[String]) -> bool {
