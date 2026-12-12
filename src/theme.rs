@@ -177,8 +177,8 @@ pub struct LayoutOpts {
     pub inset: bool,
     /// Soft glows in the colors of the playing song's cover behind the main area.
     pub backdrop: bool,
-    /// A string of red, blue and green bulbs across the top, and the same colors along the
-    /// played part of the progress bar.
+    /// A glowing string of red, green and blue bulbs across the top, and a candy-cane
+    /// progress bar with an ornament where the song is.
     pub lights: bool,
 }
 

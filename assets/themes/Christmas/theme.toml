@@ -1,6 +1,6 @@
 name = "Christmas"
 author = "Pulse"
-description = "For December: red and pine green over near-black, with a light version, a string of lights across the top and a red, blue and green progress bar."
+description = "For December: red and pine green over near-black, with a light version, a glowing string of lights across the top and a candy-cane progress bar."
 
 [layout]
 lights = true
