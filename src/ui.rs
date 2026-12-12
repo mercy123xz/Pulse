@@ -32,6 +32,9 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     let player_fill = pt.player_bar.fill.unwrap_or(pal().player);
     let compact = lay.sidebar == crate::theme::SidebarStyle::Icons;
     let sidebar_fill = pt.sidebar.fill.unwrap_or(pal().sidebar);
+    if lay.lights {
+        egui::Panel::top("lights").exact_size(14.0).frame(Frame::new().fill(sidebar_fill)).show_separator_line(false).show(ui, lights_strip);
+    }
     let player = egui::Panel::bottom("player")
         .exact_size(88.0)
         .frame(Frame::new().fill(player_fill).inner_margin(Margin::symmetric(pt.player_bar.padding.unwrap_or(16.0) as i8, 0)))
@@ -2680,6 +2683,9 @@ fn player_bar(app: &mut App, ui: &mut Ui) {
         if tung_theme(app) && app.current.is_some() {
             tung_runner(ui, resp.rect, shown, app.is_playing());
         }
+        if layout().lights && app.current.is_some() {
+            lights_progress(ui, &resp, shown);
+        }
         if let Some(v) = val {
             app.seek_preview = Some(v);
         }
@@ -2913,6 +2919,72 @@ fn wood_grain(ui: &Ui, rect: Rect, tint: Color32, scale: f32, v_offset: f32) {
     let [w, h] = tex.size().map(|v| v as f32 * scale);
     let uv = Rect::from_min_size(pos2(rect.left() / w, v_offset + rect.top() / h), vec2(rect.width() / w, rect.height() / h));
     ui.painter().image(tex.id(), rect, uv, tint);
+}
+
+/// The bulbs' colors, for themes with `lights` on: red, blue, green.
+const LIGHTS: [Color32; 3] = [Color32::from_rgb(0xe5, 0x48, 0x4d), Color32::from_rgb(0x3e, 0x63, 0xdd), Color32::from_rgb(0x46, 0xa7, 0x58)];
+
+/// A string of red, blue and green bulbs across the top of the window. The colors step along
+/// one bulb at a time, so it redraws about once a second, not every frame; with reduce
+/// motion, Gaming or Ultra-low it holds still.
+fn lights_strip(ui: &mut Ui) {
+    const GAP: f32 = 22.0;
+    const STEP: f64 = 0.9;
+    let rect = ui.max_rect();
+    let wire = rect.top() + 3.0;
+    let shift = if crate::theme::reduce_motion() {
+        0
+    } else {
+        let t = ui.input(|i| i.time);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(STEP - t % STEP));
+        (t / STEP) as usize % 3
+    };
+    let p = ui.painter();
+    p.hline(rect.x_range(), wire, Stroke::new(1.0, pal().border));
+    for i in 0..(rect.width() / GAP).ceil() as usize {
+        let x = rect.left() + GAP * (i as f32 + 0.5);
+        p.rect_filled(Rect::from_center_size(pos2(x, wire + 1.5), vec2(2.0, 3.0)), CornerRadius::ZERO, pal().border);
+        p.circle_filled(pos2(x, wire + 6.0), 3.5, LIGHTS[(i + 3 - shift) % 3]);
+    }
+}
+
+/// The played part of the progress bar in red, then blue, then green. Each color belongs to
+/// a place on the bar, so more of them show as the song plays.
+fn lights_progress(ui: &Ui, resp: &egui::Response, at: f32) {
+    let (track, hot) = slider_track(resp);
+    let end = track.left() + track.width() * at.clamp(0.0, 1.0);
+    if end <= track.left() {
+        return;
+    }
+    let color_at = |x: f32| {
+        let f = ((x - track.left()) / track.width()).clamp(0.0, 1.0) * 2.0;
+        if f < 1.0 { LIGHTS[0].lerp_to_gamma(LIGHTS[1], f) } else { LIGHTS[1].lerp_to_gamma(LIGHTS[2], f - 1.0) }
+    };
+    // Round ends are two circles; the run between them is a mesh with a stop at the middle.
+    let r = track.height() / 2.0;
+    let (a, b) = (track.left() + r, (end - r).max(track.left() + r));
+    let mut xs = vec![a];
+    if track.center().x > a && track.center().x < b {
+        xs.push(track.center().x);
+    }
+    xs.push(b);
+    let mut mesh = egui::Mesh::default();
+    for (k, &x) in xs.iter().enumerate() {
+        mesh.colored_vertex(pos2(x, track.top()), color_at(x));
+        mesh.colored_vertex(pos2(x, track.bottom()), color_at(x));
+        if k > 0 {
+            let i = 2 * k as u32;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i + 1, i);
+        }
+    }
+    let p = ui.painter();
+    p.add(mesh);
+    p.circle_filled(pos2(a, track.center().y), r, color_at(a));
+    p.circle_filled(pos2(b, track.center().y), r, color_at(b));
+    if hot {
+        slider_knob(p, track, end);
+    }
 }
 
 fn tung_theme(app: &App) -> bool {

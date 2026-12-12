@@ -387,12 +387,10 @@ pub fn link_text(ui: &Ui, rect_id: egui::Id, pos: Pos2, text: &str, font: FontId
 /// Returns (response, value while dragging / clicked value).
 /// When focused with Tab, ←/→ move it by 5% and mark the response as changed.
 pub fn slim_slider(ui: &mut Ui, width: f32, value: f32, buffered: Option<f32>, label: &str) -> (Response, Option<f32>) {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 16.0), Sense::click_and_drag());
+    let (_, mut resp) = ui.allocate_exact_size(vec2(width, 16.0), Sense::click_and_drag());
     resp.widget_info(|| WidgetInfo::slider(true, (value * 100.0).round() as f64, label));
     focus_ring(ui, &resp);
-    let hot = resp.hot() || resp.dragged() || resp.has_focus();
-    let track_h = if hot { 5.0 } else { 4.0 };
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), track_h));
+    let (track, hot) = slider_track(&resp);
     let r = CornerRadius::same(3);
 
     let mut new_val = None;
@@ -424,9 +422,20 @@ pub fn slim_slider(ui: &mut Ui, width: f32, value: f32, buffered: Option<f32>, l
     fill.set_right(track.left() + track.width() * shown);
     p.rect_filled(fill, r, if hot { pal().accent_soft } else { pal().text });
     if hot {
-        p.circle_filled(pos2(fill.right(), track.center().y), 6.5, pal().text);
+        slider_knob(p, track, fill.right());
     }
     (resp.on_hover_cursor(egui::CursorIcon::PointingHand), new_val)
+}
+
+/// A `slim_slider`'s bar, and whether it is raised (pointed at, dragged or focused).
+pub fn slider_track(resp: &Response) -> (Rect, bool) {
+    let hot = resp.hot() || resp.dragged() || resp.has_focus();
+    (Rect::from_center_size(resp.rect.center(), vec2(resp.rect.width(), if hot { 5.0 } else { 4.0 })), hot)
+}
+
+/// The round handle a raised `slim_slider` shows where its value is.
+pub fn slider_knob(p: &egui::Painter, track: Rect, x: f32) {
+    p.circle_filled(pos2(x, track.center().y), 6.5, pal().text);
 }
 
 // ---------------------------------------------------------------------------

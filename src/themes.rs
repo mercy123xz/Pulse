@@ -236,6 +236,7 @@ struct TomlLayout {
     now_playing_art: Option<String>,
     inset: Option<bool>,
     backdrop: Option<bool>,
+    lights: Option<bool>,
 }
 
 struct Meta {
@@ -279,6 +280,9 @@ fn parse_toml(text: &str, warnings: &mut Vec<String>) -> Meta {
     }
     if let Some(b) = t.layout.backdrop {
         layout.backdrop = b;
+    }
+    if let Some(b) = t.layout.lights {
+        layout.lights = b;
     }
     Meta { name: t.name, author: t.author, description: t.description, layout }
 }
@@ -781,6 +785,8 @@ mod tests {
         assert!(get(CHRISTMAS_THEME).builtin && offered(get(CHRISTMAS_THEME), false, false, CHRISTMAS_THEME));
         assert!(out_of_season(CHRISTMAS_THEME, 11) && out_of_season(CHRISTMAS_THEME, 1) && !out_of_season(CHRISTMAS_THEME, 12));
         assert!(!out_of_season("Lunar", 6));
+        assert!(get(CHRISTMAS_THEME).layout.lights && !get("Default").layout.lights);
+        assert!(parse_toml("[layout]\nlights = true", &mut w).layout.lights);
         assert_eq!(get("Blossom").layout.now_playing_art, NowPlayingArt::SidebarLarge);
         assert_eq!(get("Dreary Mono").layout.player, PlayerStyle::Centered);
         let mono = get("Dreary Mono").active(0, false);
