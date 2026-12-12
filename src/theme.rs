@@ -177,6 +177,9 @@ pub struct LayoutOpts {
     pub inset: bool,
     /// Soft glows in the colors of the playing song's cover behind the main area.
     pub backdrop: bool,
+    /// A string of red, blue and green bulbs across the top, and the same colors along the
+    /// played part of the progress bar.
+    pub lights: bool,
 }
 
 impl LayoutOpts {
@@ -187,6 +190,7 @@ impl LayoutOpts {
         now_playing_art: NowPlayingArt::Bar,
         inset: false,
         backdrop: false,
+        lights: false,
     };
 }
 

@@ -12,42 +12,13 @@ use egui_phosphor::regular as icon;
 /// "Good evening, tacent" by the time of day.
 fn greeting(name: &str) -> String {
     // Local hour isn't known without a time-zone library; the system clock offset is close enough.
-    let hour = chrono_hour();
+    let hour = crate::app::local_clock().1;
     let part = match hour {
         5..=11 => "Good morning",
         12..=17 => "Good afternoon",
         _ => "Good evening",
     };
     if name.is_empty() { tr(part).to_string() } else { format!("{}, {name}", tr(part)) }
-}
-
-/// The local hour (0–23), from Windows when possible.
-fn chrono_hour() -> u32 {
-    #[cfg(windows)]
-    {
-        #[repr(C)]
-        struct SystemTime {
-            year: u16,
-            month: u16,
-            dow: u16,
-            day: u16,
-            hour: u16,
-            minute: u16,
-            second: u16,
-            ms: u16,
-        }
-        unsafe extern "system" {
-            fn GetLocalTime(t: *mut SystemTime);
-        }
-        let mut t = SystemTime { year: 0, month: 0, dow: 0, day: 0, hour: 12, minute: 0, second: 0, ms: 0 };
-        // SAFETY: GetLocalTime only writes the struct we pass.
-        unsafe { GetLocalTime(&mut t) };
-        t.hour as u32
-    }
-    #[cfg(not(windows))]
-    {
-        ((now_unix() / 3600) % 24) as u32
-    }
 }
 
 /// True when there's enough listening history to make the home page personal.

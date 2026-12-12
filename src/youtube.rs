@@ -509,6 +509,8 @@ pub struct SearchEntry {
     /// From YouTube Music only: whether this is the explicit (uncensored) version.
     #[serde(skip)]
     pub explicit: Option<bool>,
+    /// The album it's from (YouTube Music says; a live album's songs often don't say "live").
+    pub album: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -551,7 +553,7 @@ pub fn core_title(title: &str) -> String {
 }
 
 /// Words that mark a version people didn't ask for (unless the song's own title says so).
-pub const UNWANTED: [&str; 26] = [
+pub const UNWANTED: [&str; 29] = [
     "live",
     "cover",
     "remix",
@@ -573,12 +575,28 @@ pub const UNWANTED: [&str; 26] = [
     "type beat",
     "parody",
     "reaction",
+    "reacts",
+    "reacting",
+    "react",
     "mix",
     "rework",
     "extended",
     "made famous",
     "originally performed",
 ];
+
+/// Album names that mark a version: a live album's songs are often titled just "Song".
+const ALBUM_UNWANTED: [&str; 11] = ["live", "concert", "unplugged", "karaoke", "instrumental", "instrumentals", "tribute", "covers", "sped up", "slowed", "nightcore"];
+
+/// True if a result's album is a live, karaoke… album the song's own album isn't.
+fn unwanted_album(track: &Track, album: &str) -> bool {
+    let want = words(&format!("{} {}", track.title, track.album.as_ref().map_or("", |a| a.title.as_str())));
+    let got = words(album);
+    ALBUM_UNWANTED.iter().any(|bad| {
+        let b = format!(" {bad} ");
+        got.contains(&b) && !want.contains(&b)
+    })
+}
 
 /// True if `candidate` is a version (cover, instrumental, sped up…) that `wanted` doesn't ask for.
 pub fn unwanted_version(wanted: &str, candidate: &str) -> bool {
@@ -732,14 +750,18 @@ pub fn score(track: &Track, e: &SearchEntry) -> i32 {
             s -= 150;
         }
     }
+    if e.album.as_deref().is_some_and(|a| unwanted_album(track, a)) {
+        s -= 150;
+    }
     if title.contains("lyrics") || title.contains("lyric video") {
         s -= 2;
     }
     // A song with swearing: the uncensored or the clean version, as Settings asks.
     if track.explicit {
+        let a_words = words(e.album.as_deref().unwrap_or(""));
         let clean = ["clean", "censored", "radio edit", "radio version", "clean version"]
             .iter()
-            .any(|w| t_words.contains(&format!(" {w} ")) && !song.contains(&format!(" {w} ")));
+            .any(|w| (t_words.contains(&format!(" {w} ")) || a_words.contains(&format!(" {w} "))) && !song.contains(&format!(" {w} ")));
         let dirty = ["explicit", "uncensored", "dirty"].iter().any(|w| t_words.contains(&format!(" {w} ")));
         s += match (crate::deezer::prefer_explicit(), clean, dirty) {
             (true, true, _) => -30,
@@ -754,6 +776,8 @@ pub fn score(track: &Track, e: &SearchEntry) -> i32 {
     s += match (e.explicit, crate::deezer::prefer_explicit()) {
         (Some(true), true) => 12,
         (Some(true), false) => -20,
+        // Marked not explicit: the clean version of a song with swearing.
+        (Some(false), true) if track.explicit => -20,
         _ => 0,
     };
     s
@@ -761,13 +785,27 @@ pub fn score(track: &Track, e: &SearchEntry) -> i32 {
 
 /// All results that look like the song, best first. Empty if nothing fits.
 pub fn rank<'a>(track: &Track, entries: &'a [SearchEntry]) -> Vec<&'a SearchEntry> {
-    let mut seen = std::collections::HashSet::new();
-    let mut scored: Vec<(i32, &SearchEntry)> =
-        entries.iter().filter(|e| !e.id.is_empty() && seen.insert(e.id.as_str())).map(|e| (score(track, e), e)).filter(|(s, _)| *s >= 0).collect();
+    let mut scored: Vec<(i32, &SearchEntry)> = entries.iter().filter(|e| !e.id.is_empty()).map(|e| (score(track, e), e)).filter(|(s, _)| *s >= 0).collect();
     // Music-video versions only when no audio version fits: they often have an intro or skit.
     let video = |e: &SearchEntry| is_video_version(&e.title.to_lowercase()) && !is_video_version(&track.title.to_lowercase());
     scored.sort_by_key(|(s, e)| (video(e), std::cmp::Reverse(*s)));
-    scored.into_iter().map(|(_, e)| e).collect()
+    // The same video from two searches keeps its best score (YouTube Music's says if it's explicit).
+    let mut seen = std::collections::HashSet::new();
+    scored.into_iter().map(|(_, e)| e).filter(|e| seen.insert(e.id.as_str())).collect()
+}
+
+/// Results for "Choose version": YouTube Music and YouTube for `query`, the ones that look like
+/// `track` first, then everything else the searches found (the person decides).
+pub fn choices(track: &Track, query: &str) -> Result<Vec<SearchEntry>, String> {
+    let tools = ensure_tools(&|_| {}).ok();
+    let mut entries = music_search(query).unwrap_or_default();
+    entries.extend(web_search(tools.as_ref(), query, 12).unwrap_or_default());
+    if entries.is_empty() {
+        return Err("Nothing came back from YouTube. Check your connection and try again.".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let ranked = rank(track, &entries);
+    Ok(ranked.into_iter().chain(entries.iter()).filter(|e| !e.id.is_empty() && seen.insert(e.id.clone())).take(15).cloned().collect())
 }
 
 /// A music video, visualizer or similar: not the plain audio release.
@@ -849,6 +887,7 @@ fn music_entries(reply: &serde_json::Value) -> Vec<SearchEntry> {
                 // YouTube Music's songs are the album audio, the same as an "Artist - Topic" upload.
                 channel: (!artists.is_empty()).then(|| format!("{artists} - Topic")),
                 explicit: Some(explicit),
+                album: (parts.len() >= 3).then(|| parts[1].trim().to_string()),
                 ..Default::default()
             })
         })
@@ -918,6 +957,7 @@ fn web_entries(reply: &serde_json::Value, limit: usize) -> Vec<SearchEntry> {
                 channel,
                 view_count: views,
                 explicit: None,
+                album: None,
             })
         })
         .take(limit)
@@ -1077,6 +1117,8 @@ struct VideoInfo {
     /// The video's length in seconds.
     duration: Option<f64>,
     title: Option<String>,
+    /// yt-dlp reads it from YouTube Music uploads ("Provided to YouTube by …").
+    album: Option<String>,
 }
 
 /// How long to wait before a link with `available_at` works. Errors if it's far off.
@@ -1352,7 +1394,10 @@ fn audio_source(tools: &Tools, video_id: &str, quality: Quality) -> Result<Strea
 /// say): better to look again than to play it.
 pub(crate) fn is_wrong_video(track: &Track, json: &str) -> bool {
     let Ok(info) = serde_json::from_str::<VideoInfo>(json) else { return false };
-    info.title.is_some_and(|title| !title_matches(&track.title, &title))
+    // A saved link from before a filter existed (a reaction, a cover) is looked up again too.
+    let unwanted = |title: &str| !track.id.starts_with("imp:youtube:") && unwanted_version(&track.title, title);
+    let live_album = !track.id.starts_with("imp:youtube:") && info.album.as_deref().is_some_and(|a| unwanted_album(track, a));
+    live_album || info.title.is_some_and(|title| !title_matches(&track.title, &title) || unwanted(&title))
 }
 
 /// Like `audio_source`; with the song, a video that isn't it is refused.
@@ -1387,6 +1432,12 @@ fn audio_source_for(tools: &Tools, video_id: &str, quality: Quality, track: Opti
     Ok(src)
 }
 
+/// Audio for a short try-out of one video ("Choose version"): no song to check it against.
+pub fn preview_source(video_id: &str) -> Result<StreamSource, String> {
+    let tools = ensure_tools(&|_| {})?;
+    audio_source_for(&tools, video_id, Quality::Low, None)
+}
+
 /// Everything needed to play `track` from YouTube. `known_video` skips the search
 /// when Pulse already knows which video it is. Returns the source and the video id.
 /// `discover_soundcloud`: when YouTube has nothing, also search SoundCloud (which downloads the
@@ -1396,6 +1447,17 @@ pub fn resolve(track: &Track, known_video: Option<String>, quality: Quality, dis
     // A song fix names its video on purpose: that one isn't second-guessed.
     let checked = crate::fixes::video(&track.id).is_none().then_some(track);
     let attempt = |status: &dyn Fn(&str)| -> Result<(StreamSource, String), String> {
+        // A custom song is its link: no search, no title check, and no other song instead.
+        if let Some(video) = crate::custom::video_of(&track.id) {
+            status("Loading audio…");
+            return match crate::soundcloud::url_of(&video) {
+                Some(url) => crate::soundcloud::open(&tools, url, track).map(|mut src| {
+                    src.notice = Some("Playing from SoundCloud".into());
+                    (src, video.clone())
+                }),
+                None => audio_source_for(&tools, &video, quality, None).map(|src| (src, video.clone())),
+            };
+        }
         if let Some(id) = &known_video {
             if let Some(url) = crate::soundcloud::url_of(id) {
                 status("Loading audio from SoundCloud…");
@@ -1769,6 +1831,28 @@ mod tests {
     }
 
     #[test]
+    fn live_albums_and_unmarked_clean_versions_lose() {
+        let _turn = crate::deezer::EXPLICIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        crate::deezer::set_prefer_explicit(true);
+        let mut t = song("Drake", "Marvins Room", 347);
+        t.album = Some(crate::deezer::AlbumRef { id: "1".into(), title: "Take Care".into() });
+        let ytm = |id: &str, album: &str, explicit: bool| SearchEntry { album: Some(album.into()), explicit: Some(explicit), ..entry(id, "Marvins Room", 347.0, "Drake - Topic") };
+        // A live album's song has the plain title.
+        assert_eq!(rank(&t, &[ytm("live", "Live at the O2", true), ytm("studio", "Take Care", true)])[0].id, "studio");
+        assert!(unwanted_album(&t, "Unplugged in Concert") && !unwanted_album(&t, "Take Care (Deluxe)"));
+        // The clean version, unmarked except by YouTube Music's missing badge, isn't a clear match.
+        t.explicit = true;
+        let clean = ytm("clean", "Take Care", false);
+        assert!(!clear_match(&t, &clean));
+        // The same video found by a web search first keeps YouTube Music's explicit badge.
+        let web = entry("dirty", "Marvins Room", 347.0, "Drake - Topic");
+        assert_eq!(rank(&t, &[web, clean.clone(), ytm("dirty", "Take Care", true)])[0].id, "dirty");
+        // A song whose own album is live keeps its live album.
+        t.album = Some(crate::deezer::AlbumRef { id: "2".into(), title: "Live at the O2".into() });
+        assert!(!unwanted_album(&t, "Live at the O2"));
+    }
+
+    #[test]
     fn skips_covers_instrumentals_and_clips() {
         let t = song("Black Eyed Peas", "Meet Me Halfway", 284);
         let results = vec![
@@ -1816,6 +1900,22 @@ mod tests {
         let remix = song("ericdoa", "search & destroy (Double A Remix)", 200);
         let results = vec![entry("r", "ericdoa - search & destroy (Double A Remix)", 200.0, "Double A")];
         assert_eq!(pick_best(&remix, &results).unwrap().id, "r");
+    }
+
+    #[test]
+    fn a_saved_reaction_video_is_looked_up_again() {
+        let t = song("rexv2", "KOUNT NOW KRY LATER", 190);
+        assert!(is_wrong_video(&t, r#"{"title":"savingfears reacts to rexv2 - KOUNT NOW KRY LATER","duration":215}"#));
+        assert!(!is_wrong_video(&t, r#"{"title":"rexv2 - KOUNT NOW KRY LATER","duration":190}"#));
+    }
+
+    #[test]
+    fn skips_reaction_videos() {
+        let t = song("rexv2", "KOUNT NOW KRY LATER", 190);
+        let reaction = entry("r", "savingfears reacts to rexv2 - KOUNT NOW KRY LATER", 215.0, "savingfears");
+        assert!(rank(&t, std::slice::from_ref(&reaction)).is_empty());
+        let real = entry("real", "KOUNT NOW KRY LATER", 190.0, "rexv2 - Topic");
+        assert_eq!(pick_best(&t, &[reaction, real]).unwrap().id, "real");
     }
 
     #[test]

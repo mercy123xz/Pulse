@@ -328,6 +328,21 @@ pub fn ghost_button(ui: &mut Ui, glyph: &str, label: &str) -> Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A solid accent pill with a large filled icon and a label ("Continue with Discord").
+pub fn icon_pill(ui: &mut Ui, glyph: &str, label: &str) -> Response {
+    let label = tr(label);
+    let g = ui.painter().layout_no_wrap(label.to_owned(), semi(13.5), Color32::WHITE);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 70.0, 36.0), Sense::click());
+    a11y(ui, &resp, WidgetType::Button, || label.to_owned());
+    focus_ring(ui, &resp);
+    let fill = if resp.hot() { pal().accent.gamma_multiply(0.88) } else { pal().accent };
+    ui.painter().rect_filled(rect, CornerRadius::same(18), fill);
+    let left = rect.left() + 20.0;
+    paint_icon(ui.painter(), pos2(left + 10.0, rect.center().y), glyph, filled_icon(20.0), Color32::WHITE);
+    ui.painter().galley(pos2(left + 30.0, rect.center().y - g.size().y / 2.0), g, Color32::WHITE);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A text "link" (e.g. artist name) that underlines on hover.
 /// The song's artists as links: "Main, Featured 1, Featured 2". Returns the main
 /// artist's link and, if a featured artist was clicked, that artist's id.
@@ -372,12 +387,10 @@ pub fn link_text(ui: &Ui, rect_id: egui::Id, pos: Pos2, text: &str, font: FontId
 /// Returns (response, value while dragging / clicked value).
 /// When focused with Tab, ←/→ move it by 5% and mark the response as changed.
 pub fn slim_slider(ui: &mut Ui, width: f32, value: f32, buffered: Option<f32>, label: &str) -> (Response, Option<f32>) {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 16.0), Sense::click_and_drag());
+    let (_, mut resp) = ui.allocate_exact_size(vec2(width, 16.0), Sense::click_and_drag());
     resp.widget_info(|| WidgetInfo::slider(true, (value * 100.0).round() as f64, label));
     focus_ring(ui, &resp);
-    let hot = resp.hot() || resp.dragged() || resp.has_focus();
-    let track_h = if hot { 5.0 } else { 4.0 };
-    let track = Rect::from_center_size(rect.center(), vec2(rect.width(), track_h));
+    let (track, hot) = slider_track(&resp);
     let r = CornerRadius::same(3);
 
     let mut new_val = None;
@@ -409,9 +422,20 @@ pub fn slim_slider(ui: &mut Ui, width: f32, value: f32, buffered: Option<f32>, l
     fill.set_right(track.left() + track.width() * shown);
     p.rect_filled(fill, r, if hot { pal().accent_soft } else { pal().text });
     if hot {
-        p.circle_filled(pos2(fill.right(), track.center().y), 6.5, pal().text);
+        slider_knob(p, track, fill.right());
     }
     (resp.on_hover_cursor(egui::CursorIcon::PointingHand), new_val)
+}
+
+/// A `slim_slider`'s bar, and whether it is raised (pointed at, dragged or focused).
+pub fn slider_track(resp: &Response) -> (Rect, bool) {
+    let hot = resp.hot() || resp.dragged() || resp.has_focus();
+    (Rect::from_center_size(resp.rect.center(), vec2(resp.rect.width(), if hot { 5.0 } else { 4.0 })), hot)
+}
+
+/// The round handle a raised `slim_slider` shows where its value is.
+pub fn slider_knob(p: &egui::Painter, track: Rect, x: f32) {
+    p.circle_filled(pos2(x, track.center().y), 6.5, pal().text);
 }
 
 // ---------------------------------------------------------------------------
@@ -600,6 +624,8 @@ pub enum TrackEvent {
     OpenSong(Track),
     Download(Track),
     RemoveDownload(Track),
+    /// "Choose version": pick the exact YouTube video this song plays.
+    ChooseVersion(Track),
 }
 
 /// Where a "Copy link" from the Share menu points.
@@ -677,6 +703,9 @@ pub fn track_menu(ui: &mut Ui, t: &Track, cx: &MenuCtx, ev: &mut Vec<TrackEvent>
     }
     if menu_item(ui, icon::IDENTIFICATION_CARD, "View credits") {
         ev.push(TrackEvent::ShowCredits(t.clone()));
+    }
+    if menu_item(ui, icon::MAGNIFYING_GLASS, "Choose version…") {
+        ev.push(TrackEvent::ChooseVersion(t.clone()));
     }
     menu_separator(ui);
     submenu(ui, icon::SHARE_FAT, "Share", |ui| {

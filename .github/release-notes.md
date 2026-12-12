@@ -1,6 +1,37 @@
 **Download `PulseSetup` below and run it** to install Pulse (no administrator password needed).
 Works on any 64-bit Windows 10 or 11 PC.
 
+## Pulse 1.6.1
+<!-- x: skip -->
+
+**Fixes**
+- Live albums and censored versions no longer play in place of the song you picked.
+- More songs have lyrics. This includes songs that Deezer lists under a different artist name.
+- At the end of the queue, autoplay tries again if it finds nothing. Before, it stopped.
+- Crossfade keeps the same volume through the change, so you no longer hear a dip between songs.
+- "Recently added" now sorts imported playlists. Before, it left them in the same order.
+- Songs that are local files in Spotify are now imported by name. Before, they were skipped.
+
+**Changes**
+- Wrong song playing? Right-click it and choose **Choose version…** to pick the exact YouTube video. Pulse plays that one from then on.
+- After an import, Pulse shows the songs it wasn't sure about, so you can pick the right one or keep them as they are.
+- Liked songs, albums, playlists and artists are now on one Liked page, with a tab for each.
+- In a small window, the cover in the sidebar is smaller, so your playlists have more room.
+- You can delete your backups in Settings → Your data.
+- The "Music info by Deezer" credit is now in Settings.
+
+## Pulse 1.6
+<!-- x: quiet -->
+
+**Sign in**
+- Sign in with Discord, on the website and in the app. Sign-up asks for a username, birthday and password, so you can also sign in with your email and password.
+
+**Updates**
+- Pulse checks its own site for updates first and GitHub second. Every update is checked against a signature before it installs.
+
+**Playback**
+- Reaction videos are skipped, and saved videos are checked for them too.
+
 ## Pulse 1.5
 <!-- x: Search now knows your taste, links work everywhere, songs start sooner, SoundCloud steps in when YouTube has nothing that plays, and fewer wrong songs. The intro plays on every launch, even with Reduce motion on. -->
 

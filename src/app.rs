@@ -199,7 +199,26 @@ fn is_zero_u64(n: &u64) -> bool {
     *n == 0
 }
 
+/// Added times in list order, one second apart, the last song newest. Songs added all at
+/// once (an import, a new playlist) then still sort by "Recently added" like Spotify does.
+pub fn added_in_order(tracks: &[Track], newest: u64) -> HashMap<String, u64> {
+    let n = tracks.len() as u64;
+    tracks.iter().enumerate().map(|(i, t)| (t.id.clone(), newest.saturating_sub(n - 1 - i as u64))).collect()
+}
+
 impl LocalPlaylist {
+    /// Playlists from before `added_in_order` gave all their songs the same time, so
+    /// "Recently added" did nothing. Spreads those out in list order.
+    pub fn spread_tied_added(&mut self) {
+        let mut times = self.tracks.iter().filter_map(|t| self.added.get(&t.id));
+        if let Some(&first) = times.next()
+            && self.tracks.len() > 1
+            && times.all(|&t| t == first)
+        {
+            self.added = added_in_order(&self.tracks, first);
+        }
+    }
+
     /// Changes when the name or songs change: a public playlist is sent again then.
     pub fn fingerprint(&self) -> u64 {
         use std::hash::{Hash, Hasher};
@@ -258,6 +277,35 @@ pub struct ImportJob {
 /// Seconds since 1970, for "Date added".
 pub fn now_unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The local month (1–12) and hour (0–23), from Windows when possible.
+pub fn local_clock() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            dow: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            ms: u16,
+        }
+        unsafe extern "system" {
+            fn GetLocalTime(t: *mut SystemTime);
+        }
+        let mut t = SystemTime { year: 0, month: 1, dow: 0, day: 0, hour: 12, minute: 0, second: 0, ms: 0 };
+        // SAFETY: GetLocalTime only writes the struct we pass.
+        unsafe { GetLocalTime(&mut t) };
+        (t.month as u32, t.hour as u32)
+    }
+    #[cfg(not(windows))]
+    {
+        (crate::account::today().1, ((now_unix() / 3600) % 24) as u32)
+    }
 }
 
 /// Every typed word is found in the song's title, artists or album: as part of a word
@@ -390,6 +438,8 @@ pub struct Saved {
     pub autoplay: bool,
     /// Which YouTube video plays each song (song id → video id), so repeat plays skip the search.
     pub youtube_ids: HashMap<String, String>,
+    /// Videos picked with "Choose version" (song id → video id): always played as they are.
+    pub chosen_videos: HashMap<String, String>,
     pub settings: crate::settings::Settings,
     /// Downloaded songs: song id → file.
     pub downloads: HashMap<String, std::path::PathBuf>,
@@ -461,6 +511,7 @@ impl Default for Saved {
             light_mode: false,
             autoplay: true,
             youtube_ids: HashMap::new(),
+            chosen_videos: HashMap::new(),
             settings: crate::settings::Settings::default(),
             downloads: HashMap::new(),
             liked_added: HashMap::new(),
@@ -739,6 +790,8 @@ pub enum AccountDone {
     Checked(crate::account::Session),
     /// A reset code was emailed: the window asks for it next.
     CodeSent(String),
+    /// Discord signed in someone with no Pulse account yet: the window asks for a username.
+    DiscordNew(crate::account::DiscordNew),
     SignedOut,
     Deleted,
     Published {
@@ -773,6 +826,10 @@ pub enum AccountMode {
     Reset,
     /// Add or change your email.
     Email,
+    /// Signed in with Discord for the first time: pick a username and give a birthday.
+    DiscordNew,
+    /// Take Discord off the account.
+    DiscordOff,
 }
 
 /// The account window's fields.
@@ -795,6 +852,10 @@ pub struct AccountDialog {
     pub required: bool,
     /// Shown by itself when Pulse opens: worded as a welcome, with "Not now".
     pub welcome: bool,
+    /// Waiting for the person to finish signing in with Discord in their browser.
+    pub discord_wait: bool,
+    /// DiscordNew: who is signing up.
+    pub discord: Option<crate::account::DiscordNew>,
 }
 
 impl AccountDialog {
@@ -819,6 +880,8 @@ impl AccountDialog {
             note: None,
             required: false,
             welcome: false,
+            discord_wait: false,
+            discord: None,
         }
     }
 }
@@ -826,6 +889,66 @@ impl AccountDialog {
 /// Result of checking an imported song again: (its id, the Deezer song if found now,
 /// else a cover from iTunes if there is one).
 type Rematch = (String, Option<Track>, Option<String>);
+
+/// What to do with an imported song worth a look.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReviewPick {
+    Keep,
+    /// One of its catalog candidates.
+    Song(usize),
+    Remove,
+}
+
+/// The review window after an import: the new playlist and its songs worth a look.
+pub struct ImportReview {
+    pub playlist: usize,
+    pub rows: Vec<(crate::import::Review, ReviewPick)>,
+}
+
+/// The "Choose version" window: a song, the search words, and what YouTube found.
+pub struct ChooseVersion {
+    pub track: Track,
+    pub query: String,
+    /// The video picked for it before, if any.
+    pub chosen: Option<String>,
+    pub results: Option<Result<Vec<crate::youtube::SearchEntry>, String>>,
+    rx: Option<Receiver<Result<Vec<crate::youtube::SearchEntry>, String>>>,
+}
+
+/// Where a custom song goes once the link has been read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomTarget {
+    Playlist(usize),
+    Liked,
+}
+
+/// The "Add custom song" window: a pasted YouTube or SoundCloud link, and what it turned out to be.
+pub struct AddCustom {
+    /// Where the song goes.
+    pub target: CustomTarget,
+    pub link: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// The song found at the link; the title and artist below can be changed before adding.
+    pub found: Option<Track>,
+    pub title: String,
+    pub artist: String,
+    rx: Option<Receiver<Result<Track, String>>>,
+}
+
+/// A short try-out of a "Choose version" result, played on its own so the queue is untouched.
+pub struct Preview {
+    pub video: String,
+    /// Where in the video the try-out starts (the intro is skipped).
+    start: Duration,
+    seeked: bool,
+    began: Instant,
+    /// The main player was playing and is paused meanwhile.
+    resume_main: bool,
+}
+
+/// How long a try-out plays.
+const PREVIEW_LENGTH: Duration = Duration::from_secs(15);
 
 /// Keeps an imported song's known video when Deezer finds its proper id.
 fn copy_rematched_video(ids: &Mutex<HashMap<String, String>>, old: &str, new: &str) {
@@ -980,6 +1103,8 @@ pub struct App {
     autoplay_for: Option<String>,
     /// Queue ran out while similar songs were still loading: play them when they arrive.
     advance_when_autoplay_arrives: bool,
+    /// A lookup found nothing new: when to try again (it used to never try again).
+    autoplay_retry_at: Option<Instant>,
     /// Songs added by autoplay (shown under their own heading in the queue).
     pub autoplay_ids: HashSet<String>,
     /// The song you picked that autoplay is playing songs like.
@@ -1000,6 +1125,13 @@ pub struct App {
     /// "View credits" window: the song and its credits once loaded.
     pub credits: Option<(Track, Option<Result<crate::deezer::Credits, String>>)>,
     credits_rx: Option<Receiver<Result<crate::deezer::Credits, String>>>,
+    /// "Choose version" window.
+    pub choose: Option<ChooseVersion>,
+    /// "Add custom song" window.
+    pub add_custom: Option<AddCustom>,
+    /// The try-out playing in "Choose version", and the player it uses (opened on first use).
+    pub preview: Option<Preview>,
+    preview_engine: Option<AudioEngine>,
     /// Featured-artist lookups: waiting, and results coming back.
     featured_queue: std::collections::VecDeque<u64>,
     featured_busy: bool,
@@ -1097,6 +1229,8 @@ pub struct App {
     pub import_open: bool,
     pub import_url: String,
     pub import_running: Option<ImportJob>,
+    /// After an import: songs worth a look, each with what to do with it.
+    pub import_review: Option<ImportReview>,
     /// The profile form, when open (first-launch welcome or "Edit profile").
     pub profile_editing: Option<crate::ui::ProfileForm>,
     /// A picture being cropped (for the profile or a playlist cover).
@@ -1144,7 +1278,9 @@ impl App {
         // A damaged save file (cut off by a crash or power cut) is recovered from the spare
         // copy or the newest backup, rather than starting over with an empty library.
         let main_file = crate::settings::library_file();
-        let (saved, load_note) = crate::backup::load(cc.storage.and_then(|s| s.get_string(STORAGE_KEY)), main_file.as_deref());
+        let (mut saved, load_note) = crate::backup::load(cc.storage.and_then(|s| s.get_string(STORAGE_KEY)), main_file.as_deref());
+        saved.playlists.iter_mut().for_each(LocalPlaylist::spread_tied_added);
+        crate::fixes::set_mine(saved.chosen_videos.clone());
         let themes = crate::themes::list();
         crate::i18n::set_language(saved.settings.language);
         crate::deezer::set_prefer_explicit(saved.settings.explicit);
@@ -1207,6 +1343,7 @@ impl App {
             autoplay_rx: None,
             autoplay_for: None,
             advance_when_autoplay_arrives: false,
+            autoplay_retry_at: None,
             autoplay_ids: HashSet::new(),
             radio_seed: None,
             radio_pool: VecDeque::new(),
@@ -1217,6 +1354,10 @@ impl App {
             confirm_delete: None,
             credits: None,
             credits_rx: None,
+            choose: None,
+            add_custom: None,
+            preview: None,
+            preview_engine: None,
             cache_size: None,
             trim_memory_at: None,
             idle_trim_at: Instant::now(),
@@ -1274,6 +1415,7 @@ impl App {
             import_open: false,
             import_url: String::new(),
             import_running: None,
+            import_review: None,
             profile_editing: None,
             crop: None,
             views_queue: Default::default(),
@@ -1526,7 +1668,12 @@ impl App {
         self.forward.clear();
         self.list_view = ListView::default();
         self.highlight = None;
+        // Liked Songs, Recently Played, Local Files and the playlists are all one table as
+        // far as the selection is concerned, so the anchor has to go with the rows. Left
+        // behind, a Shift+click on the next page would reach back to a row number that page
+        // may not have.
         self.selection.1.clear();
+        self.selection.2 = None;
         self.featured_queue.clear();
         // Lookups for the page we left aren't needed any more.
         for t in self.views_queue.drain(..) {
@@ -1783,6 +1930,7 @@ impl App {
             self.trim_page_cache();
         }
         self.receive_credits();
+        self.update_preview(ctx);
         self.receive_artist_lookup(ctx);
         self.receive_popular_searches();
         self.receive_account(ctx);
@@ -2884,7 +3032,7 @@ impl App {
         const WEEK: u64 = 7 * 86_400;
         let now = now_unix();
         for t in tracks.iter().take(60) {
-            if crate::local::is_local(&t.id) || self.views_pending.contains(&t.id) || self.views_failed.contains(&t.id) {
+            if crate::local::is_local(&t.id) || crate::custom::is_custom(&t.id) || self.views_pending.contains(&t.id) || self.views_failed.contains(&t.id) {
                 continue;
             }
             if self.saved.views.get(&t.id).is_some_and(|(_, at)| now.saturating_sub(*at) < WEEK) {
@@ -3011,9 +3159,12 @@ impl App {
                 drop(ids);
                 let total = imp.tracks.len();
                 let tracks: Vec<Track> = imp.tracks.into_iter().map(|(t, _)| t).collect();
-                let added = tracks.iter().map(|t| (t.id.clone(), now)).collect();
+                let added = added_in_order(&tracks, now);
                 self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks, cover: None, added, ..Default::default() });
                 let i = self.saved.playlists.len() - 1;
+                if !imp.review.is_empty() {
+                    self.import_review = Some(ImportReview { playlist: i, rows: imp.review.into_iter().map(|r| (r, ReviewPick::Keep)).collect() });
+                }
                 self.import_open = false;
                 self.import_url.clear();
                 self.navigate(Route::Local(i), ctx);
@@ -3023,6 +3174,49 @@ impl App {
                 self.toast(&format!("Imported “{name}”{from}: {total} songs{extra}{note}"), ctx);
             }
             Err(e) => self.toast(&e, ctx),
+        }
+    }
+
+    /// Puts the picks from the import review into the new playlist.
+    pub fn apply_import_review(&mut self, ctx: &egui::Context) {
+        let Some(r) = self.import_review.take() else { return };
+        let Some(p) = self.saved.playlists.get_mut(r.playlist) else { return };
+        let (mut remove, mut changed) = (vec![], 0);
+        for (row, pick) in &r.rows {
+            let i = row.index;
+            if i >= p.tracks.len() {
+                continue;
+            }
+            match *pick {
+                ReviewPick::Keep => {}
+                ReviewPick::Remove => remove.push(i),
+                ReviewPick::Song(k) => {
+                    let Some(new) = row.candidates.get(k) else { continue };
+                    if p.tracks[i].id == new.id {
+                        continue;
+                    }
+                    if p.tracks.iter().any(|t| t.id == new.id) {
+                        // Already in the playlist: don't add it twice.
+                        remove.push(i);
+                        continue;
+                    }
+                    let old = std::mem::replace(&mut p.tracks[i], new.clone());
+                    if let Some(when) = p.added.remove(&old.id) {
+                        p.added.insert(new.id.clone(), when);
+                    }
+                    changed += 1;
+                }
+            }
+        }
+        remove.sort_unstable();
+        remove.dedup();
+        for i in remove.iter().rev() {
+            let t = p.tracks.remove(*i);
+            p.added.remove(&t.id);
+        }
+        self.save_now = true;
+        if changed + remove.len() > 0 {
+            self.toast(&format!("Updated {} songs", changed + remove.len()), ctx);
         }
     }
 
@@ -3132,20 +3326,20 @@ impl App {
         if self.liked_ids.remove(&t.id) {
             self.saved.liked.retain(|x| x.id != t.id);
             self.saved.liked_added.remove(&t.id);
-            self.toast("Removed from Liked Songs", ctx);
+            self.toast(crate::i18n::tr("Removed from Liked Songs"), ctx);
         } else {
             self.liked_ids.insert(t.id.clone());
             self.saved.liked.insert(0, t.clone());
             self.saved.liked_added.insert(t.id.clone(), now_unix());
-            self.toast("Saved to Liked Songs", ctx);
+            self.toast(crate::i18n::tr("Saved to Liked Songs"), ctx);
         }
     }
 
     pub fn create_playlist(&mut self, name: String, first: Vec<Track>, ctx: &egui::Context) {
         let name = if name.trim().is_empty() { format!("My Playlist #{}", self.saved.playlists.len() + 1) } else { name.trim().to_string() };
-        let added = first.iter().map(|t| (t.id.clone(), now_unix())).collect();
         let mut seen = HashSet::new();
-        let tracks = first.into_iter().filter(|t| seen.insert(t.id.clone())).collect();
+        let tracks: Vec<Track> = first.into_iter().filter(|t| seen.insert(t.id.clone())).collect();
+        let added = added_in_order(&tracks, now_unix());
         self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks, cover: None, added, ..Default::default() });
         self.toast(&format!("Created “{name}”"), ctx);
         self.navigate(Route::Local(self.saved.playlists.len() - 1), ctx);
@@ -3197,10 +3391,37 @@ impl App {
         });
     }
 
+    /// Signs in with Discord, or (`link`) joins it to your account. Opens the browser.
+    pub fn discord_job(&mut self, ctx: &egui::Context, link: bool) {
+        use crate::i18n::tr;
+        let c = ctx.clone();
+        if let Some(d) = &mut self.account_dialog {
+            d.discord_wait = true;
+        } else {
+            self.toast(tr("Finish in your browser, then come back to Pulse."), ctx);
+        }
+        self.account_job(ctx, move || {
+            let open = |u: &str| {
+                c.open_url(egui::OpenUrl::new_tab(u));
+                c.request_repaint();
+            };
+            Ok(match crate::account::discord(link, open)? {
+                crate::account::Discord::New(n) => AccountDone::DiscordNew(n),
+                crate::account::Discord::Done(_) if link => AccountDone::Done { message: tr("Discord connected").to_string(), reload: None },
+                crate::account::Discord::Done(s) => AccountDone::SignedIn(s),
+            })
+        });
+    }
+
     fn receive_account(&mut self, ctx: &egui::Context) {
         while let Ok(r) = self.account_rx.try_recv() {
             self.account_busy = self.account_busy.saturating_sub(1);
+            if let Some(d) = &mut self.account_dialog {
+                d.discord_wait = false;
+            }
             match r {
+                // Cancelled.
+                Err(e) if e.is_empty() => {}
                 Err(e) => match &mut self.account_dialog {
                     Some(d) => d.error = Some(e),
                     None => self.toast(&e, ctx),
@@ -3217,6 +3438,16 @@ impl App {
                 if s.email.is_empty() && self.account_dialog.is_none() {
                     self.account_dialog = Some(AccountDialog::email_required());
                 }
+            }
+            AccountDone::DiscordNew(n) => {
+                let mut d = self.account_dialog.take().unwrap_or_else(|| AccountDialog::new(AccountMode::DiscordNew));
+                d.mode = AccountMode::DiscordNew;
+                d.username = n.suggested.clone();
+                d.password.clear();
+                d.password2.clear();
+                d.error = None;
+                d.discord = Some(n);
+                self.account_dialog = Some(d);
             }
             AccountDone::CodeSent(message) => {
                 if let Some(d) = &mut self.account_dialog {
@@ -3355,7 +3586,7 @@ impl App {
             name = format!("{} ({n})", p.name);
             n += 1;
         }
-        let added = p.tracks.iter().map(|t| (t.id.clone(), now)).collect();
+        let added = added_in_order(&p.tracks, now);
         self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: p.tracks.clone(), cover: None, added, public_id: None, published: 0 });
         self.save_now = true;
         self.toast(&format!("{} “{name}”", crate::i18n::tr("Saved a copy:")), ctx);
@@ -3751,7 +3982,7 @@ impl App {
         if on_radio && !self.radio_pool.is_empty() && self.queue_more_autoplay() > 0 {
             return;
         }
-        if self.autoplay_for.as_deref() == Some(cur.id.as_str()) {
+        if self.autoplay_for.as_deref() == Some(cur.id.as_str()) || self.autoplay_retry_at.is_some_and(|t| Instant::now() < t) {
             return;
         }
         self.autoplay_for = Some(cur.id.clone());
@@ -3827,11 +4058,17 @@ impl App {
             self.radio_pool = picks.into_iter().map(|p| p.track).collect();
         }
         let added = self.queue_more_autoplay();
+        // Nothing new (offline, or every pick already played): look again in a minute.
+        self.autoplay_retry_at = (added == 0).then(|| Instant::now() + Duration::from_secs(60));
+        if added == 0 {
+            self.autoplay_for = None;
+        }
         if self.advance_when_autoplay_arrives {
             self.advance_when_autoplay_arrives = false;
             if added > 0 {
                 self.next(ctx);
             } else {
+                self.toast("Couldn't find songs like this one. Try Next again in a minute.", ctx);
                 self.audio.stop();
                 self.needs_load = true;
             }
@@ -3886,6 +4123,181 @@ impl App {
         self.highlight = Some((t.id.clone(), now));
     }
 
+    /// Opens "Add custom song" for a playlist or for Liked Songs.
+    pub fn open_add_custom(&mut self, target: CustomTarget) {
+        self.add_custom = Some(AddCustom { target, link: String::new(), busy: false, error: None, found: None, title: String::new(), artist: String::new(), rx: None });
+    }
+
+    /// Reads the pasted link in the background.
+    pub fn read_custom_link(&mut self, ctx: &egui::Context) {
+        let Some(a) = &mut self.add_custom else { return };
+        match crate::custom::parse(&a.link) {
+            Err(e) => a.error = Some(e),
+            Ok(link) => {
+                let (tx, rx) = channel();
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::custom::fetch(&link));
+                    ctx2.request_repaint();
+                });
+                (a.busy, a.error, a.found, a.rx) = (true, None, None, Some(rx));
+            }
+        }
+    }
+
+    /// Puts the found song into its playlist.
+    pub fn add_custom_song(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.add_custom.take() else { return };
+        let Some(mut t) = a.found else { return };
+        if !a.title.trim().is_empty() {
+            t.title = a.title.trim().to_string();
+        }
+        if !a.artist.trim().is_empty() {
+            t.artist.name = a.artist.trim().to_string();
+        }
+        match a.target {
+            // Liked Songs keeps the list, the ids and a cached view in step, so the song
+            // goes in the same way the heart puts it there.
+            CustomTarget::Liked => {
+                if self.liked_ids.contains(&t.id) {
+                    self.toast(crate::i18n::tr("Already in Liked Songs"), ctx);
+                } else {
+                    self.toggle_like(&t, ctx);
+                }
+            }
+            CustomTarget::Playlist(i) => {
+                let Some(p) = self.saved.playlists.get_mut(i) else { return };
+                let msg = if p.tracks.iter().any(|x| x.id == t.id) {
+                    format!("Already in “{}”", p.name)
+                } else {
+                    p.added.insert(t.id.clone(), now_unix());
+                    p.tracks.push(t);
+                    format!("Added to “{}”", p.name)
+                };
+                self.toast(&msg, ctx);
+            }
+        }
+        self.save_now = true;
+    }
+
+    /// Starts or stops a short try-out of a YouTube video (from "Choose version").
+    pub fn toggle_preview(&mut self, video: &str, length: Option<f64>, ctx: &egui::Context) {
+        if self.preview.as_ref().is_some_and(|p| p.video == video) {
+            self.stop_preview();
+            return;
+        }
+        self.stop_preview();
+        let resume_main = self.current.is_some() && !self.audio.is_paused();
+        if resume_main {
+            self.audio.pause();
+        }
+        let engine = self.preview_engine.get_or_insert_with(AudioEngine::new);
+        engine.set_volume(self.saved.volume);
+        let id = video.to_string();
+        let len = Duration::from_secs_f64(length.filter(|l| l.is_finite() && *l > 0.0).unwrap_or(180.0));
+        // Past the intro, but far enough from the end for the whole try-out.
+        let start = len.mul_f32(0.3).min(len.saturating_sub(PREVIEW_LENGTH + Duration::from_secs(5))).min(Duration::from_secs(60));
+        engine.load(
+            &format!("preview:{video}"),
+            len,
+            Box::new(move |status| {
+                status("Loading preview…");
+                crate::youtube::preview_source(&id)
+            }),
+            false,
+            ctx.clone(),
+        );
+        self.preview = Some(Preview { video: video.to_string(), start, seeked: false, began: Instant::now(), resume_main });
+    }
+
+    pub fn stop_preview(&mut self) {
+        if let Some(p) = self.preview.take() {
+            if let Some(e) = &self.preview_engine {
+                e.stop();
+            }
+            if p.resume_main && self.current.is_some() {
+                self.audio.play();
+            }
+        }
+    }
+
+    /// Moves a try-out along (called every frame): jumps past the intro, and ends it.
+    fn update_preview(&mut self, ctx: &egui::Context) {
+        let Some(p) = &mut self.preview else { return };
+        let Some(e) = &self.preview_engine else { return };
+        let state = e.load_state();
+        let over = match &state {
+            LoadState::Failed(_) => true,
+            LoadState::Ready => {
+                if !p.seeked {
+                    p.seeked = true;
+                    e.seek(p.start);
+                }
+                e.finished() || (p.seeked && e.position() >= p.start + PREVIEW_LENGTH)
+            }
+            _ => false,
+        } || p.began.elapsed() > Duration::from_secs(60 + PREVIEW_LENGTH.as_secs());
+        // The window was closed, or something else started playing.
+        let orphaned = self.choose.is_none();
+        if let LoadState::Failed(msg) = &state {
+            let msg = msg.clone();
+            self.toast(&msg, ctx);
+        }
+        if over || orphaned {
+            self.stop_preview();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    /// Opens "Choose version" for a song and searches YouTube for it.
+    pub fn open_choose(&mut self, t: Track, ctx: &egui::Context) {
+        let query = format!("{} {}", t.all_artists(), t.title);
+        let chosen = self.saved.chosen_videos.get(&t.id).cloned();
+        self.choose = Some(ChooseVersion { track: t, query, chosen, results: None, rx: None });
+        self.search_choices(ctx);
+    }
+
+    /// Searches again with the words in the "Choose version" box.
+    pub fn search_choices(&mut self, ctx: &egui::Context) {
+        let Some(c) = &mut self.choose else { return };
+        let (tx, rx) = channel();
+        let (track, query, ctx2) = (c.track.clone(), c.query.trim().to_string(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::youtube::choices(&track, &query));
+            ctx2.request_repaint();
+        });
+        c.results = None;
+        c.rx = Some(rx);
+    }
+
+    /// Picks the video a song plays (`None`: let Pulse find it again), then plays it if it's on.
+    pub fn use_version(&mut self, video: Option<String>, ctx: &egui::Context) {
+        let Some(c) = self.choose.take() else { return };
+        let id = c.track.id.clone();
+        crate::fixes::choose(&id, video.as_deref());
+        match &video {
+            Some(v) => {
+                self.saved.chosen_videos.insert(id.clone(), v.clone());
+                self.youtube_ids.lock().unwrap().insert(id.clone(), v.clone());
+            }
+            None => {
+                self.saved.chosen_videos.remove(&id);
+                self.youtube_ids.lock().unwrap().remove(&id);
+            }
+        }
+        // The old audio is kept by song id: drop it so the new choice is what plays.
+        self.prefetched.lock().unwrap().remove(&id);
+        if let Some(old) = crate::audiocache::find(&id) {
+            let _ = std::fs::remove_file(old);
+        }
+        self.save_now = true;
+        self.toast(if video.is_some() { "Version saved" } else { "Pulse will find this song again" }, ctx);
+        if self.current.as_ref().is_some_and(|t| t.id == id) {
+            self.start_current(ctx);
+        }
+    }
+
     /// Opens the credits window and loads the credits in the background.
     pub fn show_credits(&mut self, t: Track, ctx: &egui::Context) {
         let (tx, rx) = channel();
@@ -3905,6 +4317,27 @@ impl App {
 
     /// Checks whether credits finished loading (called every frame).
     pub fn receive_credits(&mut self) {
+        if let Some(a) = &mut self.add_custom
+            && let Some(rx) = &a.rx
+            && let Ok(r) = rx.try_recv()
+        {
+            a.busy = false;
+            a.rx = None;
+            match r {
+                Ok(t) => {
+                    (a.title, a.artist) = (t.title.clone(), t.artist.name.clone());
+                    a.found = Some(t);
+                }
+                Err(e) => a.error = Some(e),
+            }
+        }
+        if let Some(c) = &mut self.choose
+            && let Some(rx) = &c.rx
+            && let Ok(r) = rx.try_recv()
+        {
+            c.results = Some(r);
+            c.rx = None;
+        }
         if let Some(rx) = &self.credits_rx
             && let Ok(r) = rx.try_recv()
         {
@@ -4059,6 +4492,7 @@ impl App {
                 TrackEvent::OpenArtistRef(a) => self.open_artist_ref(&a, ctx),
                 TrackEvent::OpenAlbum(id) => self.navigate(Route::Album(id), ctx),
                 TrackEvent::ShowCredits(t) => self.show_credits(t, ctx),
+                TrackEvent::ChooseVersion(t) => self.open_choose(t, ctx),
                 TrackEvent::OpenSong(t) => self.open_song(&t, ctx),
                 TrackEvent::Download(t) => self.download(&[t], ctx),
                 TrackEvent::RemoveDownload(t) => self.remove_download(&t, ctx),
@@ -4374,6 +4808,24 @@ mod share_tests {
         view.search = "zeb".into();
         assert_eq!(ids(apply_view(&list, &view, Some(&added), &genres)), ["a"]);
         assert_eq!(genre_chips(&list, &genres), ["Rap", "Pop"]);
+    }
+
+    #[test]
+    fn imported_songs_sort_by_recently_added() {
+        let list = vec![song("a", "A", "X", "1", 1), song("b", "B", "X", "1", 1), song("c", "C", "X", "1", 1)];
+        let view = ListView { sort: SortBy::RecentlyAdded, ..Default::default() };
+        let ids = |v: Vec<Track>| v.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        let added = added_in_order(&list, 1000);
+        assert_eq!(ids(apply_view(&list, &view, Some(&added), &HashMap::new())), ["c", "b", "a"]);
+        // An old playlist where every song has the same time gets fixed on load.
+        let mut p = LocalPlaylist { tracks: list.clone(), added: list.iter().map(|t| (t.id.clone(), 500)).collect(), ..Default::default() };
+        p.spread_tied_added();
+        assert_eq!(ids(apply_view(&list, &view, Some(&p.added), &HashMap::new())), ["c", "b", "a"]);
+        assert_eq!(p.added["c"], 500);
+        // Real, different times are left alone.
+        let mut q = LocalPlaylist { tracks: list.clone(), added: HashMap::from([("a".into(), 9), ("b".into(), 1), ("c".into(), 5)]), ..Default::default() };
+        q.spread_tied_added();
+        assert_eq!(q.added["a"], 9);
     }
 
     #[test]

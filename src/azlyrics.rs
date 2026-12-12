@@ -16,12 +16,13 @@ const MIN_MATCH: f64 = 0.9;
 /// The song's lyrics from AZLyrics. `Ok(None)` when there's no confident match.
 /// `Err` only for network trouble, so a temporary failure isn't remembered as "none".
 pub fn fetch(t: &Track) -> Result<Option<String>, String> {
-    let artist = t.artist.name.trim();
-    if artist.is_empty() || t.title.trim().is_empty() {
+    if t.title.trim().is_empty() {
         return Ok(None);
     }
     let mut tried = vec![];
-    for title in title_variants(&t.title) {
+    // AZLyrics may file the song under a featured artist (a group's member, a duo).
+    let artists = std::iter::once(&t.artist).chain(&t.featured).map(|a| a.name.trim()).filter(|a| !a.is_empty());
+    for (artist, title) in artists.flat_map(|a| title_variants(&t.title).into_iter().map(move |title| (a, title))) {
         let Some(url) = page_url(artist, &title) else {
             continue;
         };
@@ -52,6 +53,11 @@ pub fn fetch(t: &Track) -> Result<Option<String>, String> {
         };
         let names = page_names(&html);
         crate::lyrics::debug(&format!("AZLyrics:   page says: {names:?}"));
+        // Not a lyrics page at all (a "prove you're human" check): an error, so it isn't
+        // remembered as "no lyrics" for a week.
+        if names.is_none() && extract(&html).is_none() {
+            return Err("AZLyrics sent a page without lyrics".into());
+        }
         match lyrics_if_match(&html, artist, &title) {
             Some(lyrics) => {
                 crate::lyrics::debug(&format!("AZLyrics:   matched {url}, {} lines extracted", lyrics.lines().count()));

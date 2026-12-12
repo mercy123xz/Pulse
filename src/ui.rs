@@ -32,6 +32,9 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     let player_fill = pt.player_bar.fill.unwrap_or(pal().player);
     let compact = lay.sidebar == crate::theme::SidebarStyle::Icons;
     let sidebar_fill = pt.sidebar.fill.unwrap_or(pal().sidebar);
+    if lay.lights {
+        egui::Panel::top("lights").exact_size(14.0).frame(Frame::new().fill(sidebar_fill)).show_separator_line(false).show(ui, lights_strip);
+    }
     let player = egui::Panel::bottom("player")
         .exact_size(88.0)
         .frame(Frame::new().fill(player_fill).inner_margin(Margin::symmetric(pt.player_bar.padding.unwrap_or(16.0) as i8, 0)))
@@ -304,20 +307,10 @@ fn sidebar_items(app: &mut App, ui: &mut Ui) {
 
     ui.add_space(14.0);
     nav_heading(ui, "Library");
-    let liked_n = app.saved.liked.len();
-    if nav_item_art(ui, Some(LIKED_ART), icon::HEART, "Liked Songs", app.route == Route::Liked, Some(liked_n)).clicked() {
+    // One row for everything you've liked; songs, albums, playlists and artists are tabs on its page.
+    let in_liked = LIKED_TABS.iter().any(|(r, _)| *r == app.route);
+    if nav_item_art(ui, Some(LIKED_ART), icon::HEART, "Liked", in_liked, Some(app.saved.liked.len())).clicked() && !in_liked {
         app.navigate(Route::Liked, &ctx);
-    }
-    let (albums_n, lists_n) = (app.saved.liked_albums.len(), app.saved.liked_playlists.len());
-    if nav_item(ui, icon::VINYL_RECORD, "Liked Albums", app.route == Route::LikedAlbums, Some(albums_n)).clicked() {
-        app.navigate(Route::LikedAlbums, &ctx);
-    }
-    if nav_item(ui, icon::PLAYLIST, "Liked Playlists", app.route == Route::LikedPlaylists, Some(lists_n)).clicked() {
-        app.navigate(Route::LikedPlaylists, &ctx);
-    }
-    let following_n = app.saved.followed_artists.len();
-    if nav_item(ui, icon::USER, "Your Artists", app.route == Route::FollowedArtists, Some(following_n)).clicked() {
-        app.navigate(Route::FollowedArtists, &ctx);
     }
     if nav_item(ui, icon::CLOCK_COUNTER_CLOCKWISE, "Recently Played", app.route == Route::Recent, None).clicked() {
         app.navigate(Route::Recent, &ctx);
@@ -370,13 +363,13 @@ fn sidebar_items(app: &mut App, ui: &mut Ui) {
             });
         });
     }
-    // Blossom-style themes: a big cover of the current song at the bottom of the sidebar.
-    let big_art = !compact && layout().now_playing_art == crate::theme::NowPlayingArt::SidebarLarge && app.current.is_some();
-    let art_h = if big_art { ui.available_width() + 12.0 } else { 0.0 };
-    // Room at the very bottom for the "Music info by Deezer" credit.
-    let credit_h = if compact { 44.0 } else { 52.0 };
+    // Blossom-style themes: a big cover of the current song at the bottom of the sidebar. In a
+    // short window it shrinks so the playlists keep most of the room, and goes when it'd be tiny.
+    let art_side = ui.available_width().min(ui.available_height() * 0.4);
+    let big_art = !compact && layout().now_playing_art == crate::theme::NowPlayingArt::SidebarLarge && app.current.is_some() && art_side >= 96.0;
+    let art_h = if big_art { art_side + 12.0 } else { 0.0 };
 
-    egui::ScrollArea::vertical().id_salt("sidebar_playlists").auto_shrink([false, true]).max_height((ui.available_height() - art_h - credit_h).max(40.0)).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt("sidebar_playlists").auto_shrink([false, true]).max_height((ui.available_height() - art_h).max(40.0)).show(ui, |ui| {
         if app.saved.playlists.is_empty() && !compact {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -407,47 +400,34 @@ fn sidebar_items(app: &mut App, ui: &mut Ui) {
             });
         }
     });
-    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-        // Where the song info comes from: a footer row under a thin line, lined up with the
-        // rows above it (it used to sit in the top bar).
-        let tip = format!("{}\n{}", tr("Music info by Deezer"), "Song info, artwork and charts from Deezer. Audio from YouTube.");
-        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if compact { 36.0 } else { 34.0 }), Sense::click());
-        a11y(ui, &resp, egui::WidgetType::Link, || tr("Music info by Deezer").to_owned());
-        let hot = resp.hot();
-        if hot {
-            ui.painter().rect_filled(row, r_md(), pal().surface_hover);
-        }
-        if compact {
-            paint_icon(ui.painter(), row.center(), icon::INFO, regular(17.0), if hot { pal().text } else { pal().text_faint });
-        } else {
-            paint_icon(ui.painter(), pos2(row.left() + 22.0, row.center().y), icon::INFO, regular(16.0), if hot { pal().text_muted } else { pal().text_faint });
-            // "Music info by" quietly, "Deezer" a step brighter, like a credit.
-            let mut job = egui::text::LayoutJob::default();
-            let by = tr("Music info by Deezer");
-            let (lead, name) = by.rsplit_once(' ').unwrap_or(("", by));
-            job.append(&format!("{lead} "), 0.0, egui::TextFormat::simple(med(12.0), if hot { pal().text_muted } else { pal().text_faint }));
-            job.append(name, 0.0, egui::TextFormat::simple(semi(12.0), if hot { pal().text } else { pal().text_muted }));
-            let g = ui.painter().layout_job(job);
-            ui.painter().galley(pos2(row.left() + 44.0, row.center().y - g.size().y / 2.0), g, pal().text);
-            if hot {
-                paint_icon(ui.painter(), pos2(row.right() - 16.0, row.center().y), icon::ARROW_UP_RIGHT, regular(13.0), pal().text_muted);
-            }
-        }
-        // A thin line above it, like the edge of a footer.
-        ui.add_space(8.0);
-        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().hline(line.x_range().shrink(6.0), line.center().y, Stroke::new(1.0, pal().border));
-        if resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.deezer.com"));
-        }
+    // The Deezer credit moved to Settings → About.
+    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
         if big_art && let Some(t) = app.current.clone() {
             ui.add_space(8.0);
-            let w = ui.available_width();
-            let (r, resp) = ui.allocate_exact_size(Vec2::splat(w), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(Vec2::splat(art_side), Sense::click());
             artwork(ui, r, t.art_big(), r_lg());
             a11y(ui, &resp, egui::WidgetType::Button, || format!("{}: {} by {}", tr("Now playing"), t.title, t.all_artists()));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 app.navigate(Route::Queue, &ctx);
+            }
+        }
+    });
+}
+
+/// The pages behind the sidebar's one "Liked" row, as tabs.
+const LIKED_TABS: [(Route, &str); 4] = [(Route::Liked, "Songs"), (Route::LikedAlbums, "Albums"), (Route::LikedPlaylists, "Playlists"), (Route::FollowedArtists, "Artists")];
+
+/// Songs · Albums · Playlists · Artists, with how many of each: pills over the liked pages.
+fn liked_tabs(app: &mut App, ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let s = &app.saved;
+    let counts = [s.liked.len(), s.liked_albums.len(), s.liked_playlists.len(), s.followed_artists.len()];
+    ui.add_space(12.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for ((route, label), n) in LIKED_TABS.into_iter().zip(counts) {
+            if pill(ui, &format!("{} {n}", tr(label)), app.route == route).clicked() && app.route != route {
+                app.navigate(route, &ctx);
             }
         }
     });
@@ -490,10 +470,6 @@ fn nav_item_art(ui: &mut Ui, art: Option<&str>, glyph: &str, label: &str, select
         // Shorter words fit under the icons; the full name is in the tooltip.
         let full = tr(label);
         let short = tr(match label {
-            "Liked Songs" => "Liked",
-            "Liked Albums" => "Albums",
-            "Liked Playlists" => "Lists",
-            "Your Artists" => "Artists",
             "Recently Played" => "Recent",
             "Local Files" => "Files",
             "Create playlist" => "New",
@@ -1019,11 +995,13 @@ fn page(app: &mut App, ui: &mut Ui) {
             }
         }
         Route::Liked => {
+            liked_tabs(app, ui);
             let tracks = app.liked_snapshot();
             let sub = song_count(tracks.len());
             local_collection(app, ui, "Liked Songs", &sub, icon::HEART, &tracks, None);
         }
         Route::LikedAlbums => {
+            liked_tabs(app, ui);
             page_title(ui, "Liked Albums", None);
             let list = app.saved.liked_albums.clone();
             if list.is_empty() {
@@ -1033,6 +1011,7 @@ fn page(app: &mut App, ui: &mut Ui) {
             }
         }
         Route::FollowedArtists => {
+            liked_tabs(app, ui);
             page_title(ui, "Your Artists", None);
             let list = app.saved.followed_artists.clone();
             if list.is_empty() {
@@ -1042,6 +1021,7 @@ fn page(app: &mut App, ui: &mut Ui) {
             }
         }
         Route::LikedPlaylists => {
+            liked_tabs(app, ui);
             page_title(ui, "Liked Playlists", None);
             let list = app.saved.liked_playlists.clone();
             if list.is_empty() {
@@ -2073,8 +2053,12 @@ fn pretty_date(d: &str) -> String {
     }
 }
 
+/// The salt Liked Songs, Recently Played, Local Files and every playlist share: they are
+/// all drawn by `local_collection`, and only one of them is on screen at a time.
+const LOCAL_TABLE: &str = "local";
+
 fn clear_changed_list_selection(before: &crate::app::ListView, after: &crate::app::ListView, selection: &mut (String, std::collections::HashSet<usize>, Option<usize>)) {
-    if selection.0 == "local" && (before.sort != after.sort || before.search != after.search || before.genre != after.genre) {
+    if selection.0 == LOCAL_TABLE && (before.sort != after.sort || before.search != after.search || before.genre != after.genre) {
         selection.1.clear();
         selection.2 = None;
     }
@@ -2159,6 +2143,7 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
     if let Some(i) = playlist {
         online::publish_row(app, ui, i);
     }
+    page_actions(app, ui, playlist, tracks);
     if tracks.is_empty() {
         let body = match (&app.route, playlist) {
             (Route::Liked, _) => "Tap the heart on any song to save it here.",
@@ -2219,7 +2204,7 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
     cx.removable = playlist.is_some();
     cx.added = added.as_ref();
     let mut ev = vec![];
-    track_table(ui, "local", &view, &cx, &mut ev);
+    track_table(ui, LOCAL_TABLE, &view, &cx, &mut ev);
     // Rows are numbered by what's on screen; removing goes by the song itself.
     let mut rest = vec![];
     for e in ev {
@@ -2233,6 +2218,49 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
         }
     }
     app.handle_events(rest, &view, &ctx);
+}
+
+/// The buttons under a list's title: adding a custom song to this list, and (on Local
+/// Files) starting a playlist from it. Drawn above the empty state too, so an empty
+/// Liked Songs page can still take its first custom song.
+fn page_actions(app: &mut App, ui: &mut Ui, playlist: Option<usize>, tracks: &[Track]) {
+    use crate::app::CustomTarget;
+    let target = match (&app.route, playlist) {
+        (_, Some(i)) => Some(CustomTarget::Playlist(i)),
+        (Route::Liked, _) => Some(CustomTarget::Liked),
+        _ => None,
+    };
+    let from_local = app.route == Route::LocalFiles && !tracks.is_empty();
+    if target.is_none() && !from_local {
+        return;
+    }
+    ui.horizontal(|ui| {
+        if let Some(t) = target
+            && ghost_button(ui, icon::PLUS, "Add custom song").clicked()
+        {
+            app.open_add_custom(t);
+        }
+        if from_local && ghost_button(ui, icon::PLAYLIST, "Create playlist").clicked() {
+            // Worked out on the click, not every frame.
+            let view = crate::app::apply_view(tracks, &app.list_view, None, &app.saved.album_genres);
+            let picked = chosen_tracks(app, &view);
+            app.new_playlist = Some((String::new(), picked));
+        }
+    });
+    ui.add_space(6.0);
+}
+
+/// What "Create playlist" starts with: the rows you picked, or everything the page shows.
+fn chosen_tracks(app: &App, view: &[Track]) -> Vec<Track> {
+    let (list, rows, _) = &app.selection;
+    if list == LOCAL_TABLE {
+        let mut picked: Vec<usize> = rows.iter().copied().filter(|i| *i < view.len()).collect();
+        picked.sort_unstable();
+        if !picked.is_empty() {
+            return picked.into_iter().filter_map(|i| view.get(i).cloned()).collect();
+        }
+    }
+    view.to_vec()
 }
 
 /// Asks for a picture (Windows file dialog) and makes it the playlist cover.
@@ -2655,6 +2683,9 @@ fn player_bar(app: &mut App, ui: &mut Ui) {
         if tung_theme(app) && app.current.is_some() {
             tung_runner(ui, resp.rect, shown, app.is_playing());
         }
+        if layout().lights && app.current.is_some() {
+            lights_progress(ui, &resp, shown);
+        }
         if let Some(v) = val {
             app.seek_preview = Some(v);
         }
@@ -2890,6 +2921,72 @@ fn wood_grain(ui: &Ui, rect: Rect, tint: Color32, scale: f32, v_offset: f32) {
     ui.painter().image(tex.id(), rect, uv, tint);
 }
 
+/// The bulbs' colors, for themes with `lights` on: red, blue, green.
+const LIGHTS: [Color32; 3] = [Color32::from_rgb(0xe5, 0x48, 0x4d), Color32::from_rgb(0x3e, 0x63, 0xdd), Color32::from_rgb(0x46, 0xa7, 0x58)];
+
+/// A string of red, blue and green bulbs across the top of the window. The colors step along
+/// one bulb at a time, so it redraws about once a second, not every frame; with reduce
+/// motion, Gaming or Ultra-low it holds still.
+fn lights_strip(ui: &mut Ui) {
+    const GAP: f32 = 22.0;
+    const STEP: f64 = 0.9;
+    let rect = ui.max_rect();
+    let wire = rect.top() + 3.0;
+    let shift = if crate::theme::reduce_motion() {
+        0
+    } else {
+        let t = ui.input(|i| i.time);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(STEP - t % STEP));
+        (t / STEP) as usize % 3
+    };
+    let p = ui.painter();
+    p.hline(rect.x_range(), wire, Stroke::new(1.0, pal().border));
+    for i in 0..(rect.width() / GAP).ceil() as usize {
+        let x = rect.left() + GAP * (i as f32 + 0.5);
+        p.rect_filled(Rect::from_center_size(pos2(x, wire + 1.5), vec2(2.0, 3.0)), CornerRadius::ZERO, pal().border);
+        p.circle_filled(pos2(x, wire + 6.0), 3.5, LIGHTS[(i + 3 - shift) % 3]);
+    }
+}
+
+/// The played part of the progress bar in red, then blue, then green. Each color belongs to
+/// a place on the bar, so more of them show as the song plays.
+fn lights_progress(ui: &Ui, resp: &egui::Response, at: f32) {
+    let (track, hot) = slider_track(resp);
+    let end = track.left() + track.width() * at.clamp(0.0, 1.0);
+    if end <= track.left() {
+        return;
+    }
+    let color_at = |x: f32| {
+        let f = ((x - track.left()) / track.width()).clamp(0.0, 1.0) * 2.0;
+        if f < 1.0 { LIGHTS[0].lerp_to_gamma(LIGHTS[1], f) } else { LIGHTS[1].lerp_to_gamma(LIGHTS[2], f - 1.0) }
+    };
+    // Round ends are two circles; the run between them is a mesh with a stop at the middle.
+    let r = track.height() / 2.0;
+    let (a, b) = (track.left() + r, (end - r).max(track.left() + r));
+    let mut xs = vec![a];
+    if track.center().x > a && track.center().x < b {
+        xs.push(track.center().x);
+    }
+    xs.push(b);
+    let mut mesh = egui::Mesh::default();
+    for (k, &x) in xs.iter().enumerate() {
+        mesh.colored_vertex(pos2(x, track.top()), color_at(x));
+        mesh.colored_vertex(pos2(x, track.bottom()), color_at(x));
+        if k > 0 {
+            let i = 2 * k as u32;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i + 1, i);
+        }
+    }
+    let p = ui.painter();
+    p.add(mesh);
+    p.circle_filled(pos2(a, track.center().y), r, color_at(a));
+    p.circle_filled(pos2(b, track.center().y), r, color_at(b));
+    if hot {
+        slider_knob(p, track, end);
+    }
+}
+
 fn tung_theme(app: &App) -> bool {
     app.saved.settings.theme == crate::themes::SECRET_THEME
 }
@@ -3013,6 +3110,9 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
     update_dialog(app, ctx);
     restore_dialog(app, ctx);
     credits_dialog(app, ctx);
+    choose_dialog(app, ctx);
+    add_custom_dialog(app, ctx);
+    import_review_dialog(app, ctx);
     import_dialog(app, ctx);
     online::account_dialog(app, ctx);
     personal::profile_dialog(app, ctx);
@@ -3253,6 +3353,227 @@ fn import_dialog(app: &mut App, ctx: &egui::Context) {
     }
     if (close || modal.should_close()) && app.import_running.is_none() {
         app.import_open = false;
+    }
+}
+
+/// After an import: each song worth a look, as the other service named it, with the catalog
+/// songs it might be.
+fn import_review_dialog(app: &mut App, ctx: &egui::Context) {
+    use crate::app::ReviewPick;
+    use crate::import::ReviewWhy;
+    let Some(r) = &mut app.import_review else { return };
+    let (mut apply, mut close) = (false, false);
+    let song = |t: &crate::deezer::Track| {
+        let e = if t.explicit { " · E" } else { "" };
+        format!("{} – {} · {}{e}", t.title, t.all_artists(), crate::widgets::fmt_duration(t.duration))
+    };
+    let modal = egui::Modal::new(egui::Id::new("import-review")).show(ctx, |ui| {
+        ui.set_width(600.0);
+        ui.label(RichText::new("Check these songs").font(heavy(18.0)).color(pal().text));
+        ui.label(RichText::new("Pulse wasn't sure about these. Pick the right song, or keep them as they are.").font(regular(13.0)).color(pal().text_muted));
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            for (n, (row, pick)) in r.rows.iter_mut().enumerate() {
+                let o = &row.original;
+                let len = if o.duration > 0 { format!(" · {}", crate::widgets::fmt_duration(o.duration)) } else { String::new() };
+                ui.label(RichText::new(format!("{} – {}{len}", o.artist, o.title)).font(med(14.0)).color(pal().text));
+                let why = match row.why {
+                    ReviewWhy::LocalFile => "A local file in Spotify",
+                    ReviewWhy::NotFound => "Not found in the catalog",
+                    ReviewWhy::Unsure => "Maybe a different version",
+                };
+                ui.label(RichText::new(why).font(regular(12.0)).color(pal().text_muted));
+                let shown = match *pick {
+                    ReviewPick::Keep => "Keep as imported".to_string(),
+                    ReviewPick::Song(k) => row.candidates.get(k).map(song).unwrap_or_default(),
+                    ReviewPick::Remove => "Remove from playlist".to_string(),
+                };
+                egui::ComboBox::from_id_salt(("review", n)).selected_text(shown).width(560.0).show_ui(ui, |ui| {
+                    ui.selectable_value(pick, ReviewPick::Keep, "Keep as imported");
+                    for (k, t) in row.candidates.iter().enumerate() {
+                        ui.selectable_value(pick, ReviewPick::Song(k), song(t));
+                    }
+                    ui.selectable_value(pick, ReviewPick::Remove, "Remove from playlist");
+                });
+                ui.add_space(10.0);
+            }
+        });
+        ui.add_space(6.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("Apply").clicked() {
+                apply = true;
+            }
+            if ui.button("Keep all").clicked() {
+                close = true;
+            }
+        });
+    });
+    if apply {
+        app.apply_import_review(ctx);
+    } else if close || modal.should_close() {
+        app.import_review = None;
+    }
+}
+
+/// The "Choose version" window: search YouTube and pick the exact video a song plays.
+fn choose_dialog(app: &mut App, ctx: &egui::Context) {
+    let previewing = app.preview.as_ref().map(|p| p.video.clone());
+    let Some(c) = &mut app.choose else { return };
+    let (mut close, mut search, mut pick, mut reset) = (false, false, None, false);
+    let mut preview: Option<(String, Option<f64>)> = None;
+    let modal = egui::Modal::new(egui::Id::new("choose-version")).show(ctx, |ui| {
+        ui.set_width(460.0);
+        ui.label(RichText::new("Choose version").font(heavy(18.0)).color(pal().text));
+        ui.label(RichText::new(format!("{} – {}", c.track.all_artists(), c.track.title)).font(med(13.5)).color(pal().text_muted));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut c.query).desired_width(360.0).hint_text("Search YouTube"));
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(c.results.is_some(), egui::Button::new("Search")).clicked() || enter {
+                search = true;
+            }
+        });
+        ui.add_space(8.0);
+        match &c.results {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new("Searching YouTube…").font(regular(13.0)).color(pal().text_muted));
+                });
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(e).font(regular(13.0)).color(pal().text_muted));
+            }
+            Some(Ok(list)) => {
+                egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                    for e in list {
+                        let picked = c.chosen.as_deref() == Some(e.id.as_str());
+                        ui.horizontal(|ui| {
+                            // The video's picture, with a button to hear a short part of it.
+                            let (art, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                            artwork(ui, art, Some(&format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", e.id)), CornerRadius::same(6));
+                            let on = previewing.as_deref() == Some(e.id.as_str());
+                            if on || resp.hovered() {
+                                ui.painter().rect_filled(art, CornerRadius::same(6), Color32::from_black_alpha(140));
+                                paint_icon(ui.painter(), art.center(), if on { icon::STOP } else { icon::PLAY }, filled_icon(20.0), Color32::WHITE);
+                            }
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr(if on { "Stop preview" } else { "Play a short preview" })).clicked() {
+                                preview = Some((e.id.clone(), e.duration));
+                            }
+                            ui.vertical(|ui| {
+                                ui.set_width(270.0);
+                                ui.label(RichText::new(&e.title).font(med(14.0)).color(pal().text));
+                                let mut info = vec![e.channel.clone().or_else(|| e.uploader.clone()).unwrap_or_default()];
+                                if let Some(d) = e.duration {
+                                    info.push(crate::widgets::fmt_duration(d as u32));
+                                }
+                                if e.explicit == Some(true) {
+                                    info.push("Explicit".into());
+                                }
+                                ui.label(RichText::new(info.join(" · ")).font(regular(12.0)).color(pal().text_muted));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if picked {
+                                    ui.label(RichText::new("In use").font(med(12.5)).color(pal().text_muted));
+                                } else if ui.button("Use").clicked() {
+                                    pick = Some(e.id.clone());
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                    }
+                });
+            }
+        }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if c.chosen.is_some() && ui.button("Let Pulse choose").clicked() {
+                reset = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+            });
+        });
+    });
+    if let Some((video, length)) = preview {
+        app.toggle_preview(&video, length, ctx);
+    }
+    if search {
+        app.stop_preview();
+        app.search_choices(ctx);
+    } else if let Some(v) = pick {
+        app.stop_preview();
+        app.use_version(Some(v), ctx);
+    } else if reset {
+        app.stop_preview();
+        app.use_version(None, ctx);
+    } else if close || modal.should_close() {
+        app.stop_preview();
+        app.choose = None;
+    }
+}
+
+/// The "Add custom song" window: paste a YouTube or SoundCloud link, check what was found, add it.
+fn add_custom_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some(a) = &mut app.add_custom else { return };
+    let (mut close, mut read, mut add) = (false, false, false);
+    let modal = egui::Modal::new(egui::Id::new("add-custom")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        ui.label(RichText::new(tr("Add custom song")).font(heavy(18.0)).color(pal().text));
+        ui.label(RichText::new(tr("Paste a YouTube or SoundCloud link, like an unreleased song.")).font(regular(12.5)).color(pal().text_muted));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut a.link).desired_width(330.0).hint_text("https://…"));
+            if !field.has_focus() && a.link.is_empty() && a.found.is_none() && !a.busy {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(!a.busy && !a.link.trim().is_empty(), egui::Button::new(tr("Find"))).clicked() || (enter && !a.busy) {
+                read = true;
+            }
+        });
+        ui.add_space(8.0);
+        if a.busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(tr("Reading the link…")).font(regular(13.0)).color(pal().text_muted));
+            });
+        }
+        if let Some(e) = &a.error {
+            ui.label(RichText::new(tr(e)).font(regular(13.0)).color(pal().text_muted));
+        }
+        if let Some(t) = &a.found {
+            ui.horizontal(|ui| {
+                let (art, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+                artwork(ui, art, t.art_small(), CornerRadius::same(8));
+                ui.vertical(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut a.title).desired_width(320.0).hint_text(tr("Title")));
+                    ui.add(egui::TextEdit::singleline(&mut a.artist).desired_width(320.0).hint_text(tr("Artist")));
+                    if t.duration > 0 {
+                        ui.label(RichText::new(crate::widgets::fmt_duration(t.duration)).font(regular(12.0)).color(pal().text_muted));
+                    }
+                });
+            });
+        }
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let label = if a.target == crate::app::CustomTarget::Liked { "Save to Liked Songs" } else { "Add to playlist" };
+            if ui.add_enabled(a.found.is_some() && !a.title.trim().is_empty(), egui::Button::new(tr(label))).clicked() {
+                add = true;
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                close = true;
+            }
+        });
+    });
+    if add {
+        app.add_custom_song(ctx);
+    } else if read {
+        app.read_custom_link(ctx);
+    } else if close || modal.should_close() {
+        app.add_custom = None;
     }
 }
 

@@ -10,6 +10,7 @@ mod audiocache;
 mod backdrop;
 mod backup;
 mod crash;
+mod custom;
 mod deezer;
 mod diag;
 mod discord;
