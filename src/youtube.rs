@@ -1444,8 +1444,11 @@ pub fn preview_source(video_id: &str) -> Result<StreamSource, String> {
 /// whole track). Off for lookups nobody asked for yet, so they never fetch tracks by guessing.
 pub fn resolve(track: &Track, known_video: Option<String>, quality: Quality, discover_soundcloud: bool, status: &dyn Fn(&str)) -> Result<(StreamSource, String), String> {
     let tools = ensure_tools(status)?;
-    // A song fix names its video on purpose: that one isn't second-guessed.
-    let checked = crate::fixes::video(&track.id).is_none().then_some(track);
+    // A song fix names its video on purpose: it beats the video saved from an earlier play
+    // (which may be the wrong one the fix exists for), and isn't second-guessed.
+    let fixed = crate::fixes::video(&track.id);
+    let checked = fixed.is_none().then_some(track);
+    let known_video = fixed.or(known_video);
     let attempt = |status: &dyn Fn(&str)| -> Result<(StreamSource, String), String> {
         // A custom song is its link: no search, no title check, and no other song instead.
         if let Some(video) = crate::custom::video_of(&track.id) {
