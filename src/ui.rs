@@ -3559,7 +3559,8 @@ fn add_custom_dialog(app: &mut App, ctx: &egui::Context) {
         }
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(a.found.is_some() && !a.title.trim().is_empty(), egui::Button::new(tr("Add to playlist"))).clicked() {
+            let label = if a.target == crate::app::CustomTarget::Liked { "Save to Liked Songs" } else { "Add to playlist" };
+            if ui.add_enabled(a.found.is_some() && !a.title.trim().is_empty(), egui::Button::new(tr(label))).clicked() {
                 add = true;
             }
             if ui.button(tr("Cancel")).clicked() {

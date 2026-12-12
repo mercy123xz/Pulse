@@ -3326,12 +3326,12 @@ impl App {
         if self.liked_ids.remove(&t.id) {
             self.saved.liked.retain(|x| x.id != t.id);
             self.saved.liked_added.remove(&t.id);
-            self.toast("Removed from Liked Songs", ctx);
+            self.toast(crate::i18n::tr("Removed from Liked Songs"), ctx);
         } else {
             self.liked_ids.insert(t.id.clone());
             self.saved.liked.insert(0, t.clone());
             self.saved.liked_added.insert(t.id.clone(), now_unix());
-            self.toast("Saved to Liked Songs", ctx);
+            self.toast(crate::i18n::tr("Saved to Liked Songs"), ctx);
         }
     }
 
@@ -4160,7 +4160,7 @@ impl App {
             // goes in the same way the heart puts it there.
             CustomTarget::Liked => {
                 if self.liked_ids.contains(&t.id) {
-                    self.toast("Already in Liked Songs", ctx);
+                    self.toast(crate::i18n::tr("Already in Liked Songs"), ctx);
                 } else {
                     self.toggle_like(&t, ctx);
                 }
