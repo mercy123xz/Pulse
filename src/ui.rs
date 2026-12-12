@@ -2140,7 +2140,7 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
     if let Some(i) = playlist {
         online::publish_row(app, ui, i);
     }
-    page_actions(app, ui, playlist);
+    page_actions(app, ui, playlist, tracks);
     if tracks.is_empty() {
         let body = match (&app.route, playlist) {
             (Route::Liked, _) => "Tap the heart on any song to save it here.",
@@ -2217,22 +2217,47 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
     app.handle_events(rest, &view, &ctx);
 }
 
-/// The buttons under a list's title. Drawn above the empty state too, so an empty Liked
-/// Songs page can still take its first custom song.
-fn page_actions(app: &mut App, ui: &mut Ui, playlist: Option<usize>) {
+/// The buttons under a list's title: adding a custom song to this list, and (on Local
+/// Files) starting a playlist from it. Drawn above the empty state too, so an empty
+/// Liked Songs page can still take its first custom song.
+fn page_actions(app: &mut App, ui: &mut Ui, playlist: Option<usize>, tracks: &[Track]) {
     use crate::app::CustomTarget;
     let target = match (&app.route, playlist) {
         (_, Some(i)) => Some(CustomTarget::Playlist(i)),
         (Route::Liked, _) => Some(CustomTarget::Liked),
         _ => None,
     };
-    let Some(t) = target else { return };
+    let from_local = app.route == Route::LocalFiles && !tracks.is_empty();
+    if target.is_none() && !from_local {
+        return;
+    }
     ui.horizontal(|ui| {
-        if ghost_button(ui, icon::PLUS, "Add custom song").clicked() {
+        if let Some(t) = target
+            && ghost_button(ui, icon::PLUS, "Add custom song").clicked()
+        {
             app.open_add_custom(t);
+        }
+        if from_local && ghost_button(ui, icon::PLAYLIST, "Create playlist").clicked() {
+            // Worked out on the click, not every frame.
+            let view = crate::app::apply_view(tracks, &app.list_view, None, &app.saved.album_genres);
+            let picked = chosen_tracks(app, &view);
+            app.new_playlist = Some((String::new(), picked));
         }
     });
     ui.add_space(6.0);
+}
+
+/// What "Create playlist" starts with: the rows you picked, or everything the page shows.
+fn chosen_tracks(app: &App, view: &[Track]) -> Vec<Track> {
+    let (list, rows, _) = &app.selection;
+    if list == LOCAL_TABLE {
+        let mut picked: Vec<usize> = rows.iter().copied().filter(|i| *i < view.len()).collect();
+        picked.sort_unstable();
+        if !picked.is_empty() {
+            return picked.into_iter().filter_map(|i| view.get(i).cloned()).collect();
+        }
+    }
+    view.to_vec()
 }
 
 /// Asks for a picture (Windows file dialog) and makes it the playlist cover.
