@@ -1639,7 +1639,12 @@ impl App {
         self.forward.clear();
         self.list_view = ListView::default();
         self.highlight = None;
+        // Liked Songs, Recently Played, Local Files and the playlists are all one table as
+        // far as the selection is concerned, so the anchor has to go with the rows. Left
+        // behind, a Shift+click on the next page would reach back to a row number that page
+        // may not have.
         self.selection.1.clear();
+        self.selection.2 = None;
         self.featured_queue.clear();
         // Lookups for the page we left aren't needed any more.
         for t in self.views_queue.drain(..) {
