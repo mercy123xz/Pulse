@@ -69,14 +69,6 @@ pub fn video_of(id: &str) -> Option<String> {
     crate::soundcloud::url_of(&sc).is_some().then_some(sc)
 }
 
-/// The link to open in a browser.
-pub fn url_of(id: &str) -> Option<String> {
-    match video_of(id)? {
-        v if v.starts_with("sc:") => Some(v[3..].to_string()),
-        v => Some(format!("https://www.youtube.com/watch?v={v}")),
-    }
-}
-
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Info {
@@ -162,10 +154,8 @@ mod tests {
         let yt = id_for(&Link::YouTube("LGzannHdxxU".into()));
         assert_eq!(yt, "custom:yt:LGzannHdxxU");
         assert_eq!(video_of(&yt).as_deref(), Some("LGzannHdxxU"));
-        assert_eq!(url_of(&yt).as_deref(), Some("https://www.youtube.com/watch?v=LGzannHdxxU"));
         let sc = id_for(&Link::SoundCloud("https://soundcloud.com/a/b".into()));
         assert_eq!(video_of(&sc).as_deref(), Some("sc:https://soundcloud.com/a/b"));
-        assert_eq!(url_of(&sc).as_deref(), Some("https://soundcloud.com/a/b"));
         assert_eq!(video_of("custom:sc:https://evil.example/a"), None);
         assert_eq!(video_of("custom:yt:short"), None);
         assert_eq!(video_of("dz:123"), None);
