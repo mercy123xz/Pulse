@@ -2050,8 +2050,12 @@ fn pretty_date(d: &str) -> String {
     }
 }
 
+/// The salt Liked Songs, Recently Played, Local Files and every playlist share: they are
+/// all drawn by `local_collection`, and only one of them is on screen at a time.
+const LOCAL_TABLE: &str = "local";
+
 fn clear_changed_list_selection(before: &crate::app::ListView, after: &crate::app::ListView, selection: &mut (String, std::collections::HashSet<usize>, Option<usize>)) {
-    if selection.0 == "local" && (before.sort != after.sort || before.search != after.search || before.genre != after.genre) {
+    if selection.0 == LOCAL_TABLE && (before.sort != after.sort || before.search != after.search || before.genre != after.genre) {
         selection.1.clear();
         selection.2 = None;
     }
@@ -2136,6 +2140,7 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
     if let Some(i) = playlist {
         online::publish_row(app, ui, i);
     }
+    page_actions(app, ui, playlist);
     if tracks.is_empty() {
         let body = match (&app.route, playlist) {
             (Route::Liked, _) => "Tap the heart on any song to save it here.",
@@ -2196,7 +2201,7 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
     cx.removable = playlist.is_some();
     cx.added = added.as_ref();
     let mut ev = vec![];
-    track_table(ui, "local", &view, &cx, &mut ev);
+    track_table(ui, LOCAL_TABLE, &view, &cx, &mut ev);
     // Rows are numbered by what's on screen; removing goes by the song itself.
     let mut rest = vec![];
     for e in ev {
@@ -2210,6 +2215,24 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
         }
     }
     app.handle_events(rest, &view, &ctx);
+}
+
+/// The buttons under a list's title. Drawn above the empty state too, so an empty Liked
+/// Songs page can still take its first custom song.
+fn page_actions(app: &mut App, ui: &mut Ui, playlist: Option<usize>) {
+    use crate::app::CustomTarget;
+    let target = match (&app.route, playlist) {
+        (_, Some(i)) => Some(CustomTarget::Playlist(i)),
+        (Route::Liked, _) => Some(CustomTarget::Liked),
+        _ => None,
+    };
+    let Some(t) = target else { return };
+    ui.horizontal(|ui| {
+        if ghost_button(ui, icon::PLUS, "Add custom song").clicked() {
+            app.open_add_custom(t);
+        }
+    });
+    ui.add_space(6.0);
 }
 
 /// Asks for a picture (Windows file dialog) and makes it the playlist cover.

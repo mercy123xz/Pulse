@@ -886,10 +886,17 @@ pub struct ChooseVersion {
     rx: Option<Receiver<Result<Vec<crate::youtube::SearchEntry>, String>>>,
 }
 
+/// Where a custom song goes once the link has been read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomTarget {
+    Playlist(usize),
+    Liked,
+}
+
 /// The "Add custom song" window: a pasted YouTube or SoundCloud link, and what it turned out to be.
 pub struct AddCustom {
-    /// The playlist the song goes into.
-    pub playlist: usize,
+    /// Where the song goes.
+    pub target: CustomTarget,
     pub link: String,
     pub busy: bool,
     pub error: Option<String>,
@@ -4082,9 +4089,9 @@ impl App {
         self.highlight = Some((t.id.clone(), now));
     }
 
-    /// Opens "Add custom song" for the playlist at `playlist`.
-    pub fn open_add_custom(&mut self, playlist: usize) {
-        self.add_custom = Some(AddCustom { playlist, link: String::new(), busy: false, error: None, found: None, title: String::new(), artist: String::new(), rx: None });
+    /// Opens "Add custom song" for a playlist or for Liked Songs.
+    pub fn open_add_custom(&mut self, target: CustomTarget) {
+        self.add_custom = Some(AddCustom { target, link: String::new(), busy: false, error: None, found: None, title: String::new(), artist: String::new(), rx: None });
     }
 
     /// Reads the pasted link in the background.
@@ -4114,16 +4121,29 @@ impl App {
         if !a.artist.trim().is_empty() {
             t.artist.name = a.artist.trim().to_string();
         }
-        let Some(p) = self.saved.playlists.get_mut(a.playlist) else { return };
-        let msg = if p.tracks.iter().any(|x| x.id == t.id) {
-            format!("Already in “{}”", p.name)
-        } else {
-            p.added.insert(t.id.clone(), now_unix());
-            p.tracks.push(t);
-            format!("Added to “{}”", p.name)
-        };
+        match a.target {
+            // Liked Songs keeps the list, the ids and a cached view in step, so the song
+            // goes in the same way the heart puts it there.
+            CustomTarget::Liked => {
+                if self.liked_ids.contains(&t.id) {
+                    self.toast("Already in Liked Songs", ctx);
+                } else {
+                    self.toggle_like(&t, ctx);
+                }
+            }
+            CustomTarget::Playlist(i) => {
+                let Some(p) = self.saved.playlists.get_mut(i) else { return };
+                let msg = if p.tracks.iter().any(|x| x.id == t.id) {
+                    format!("Already in “{}”", p.name)
+                } else {
+                    p.added.insert(t.id.clone(), now_unix());
+                    p.tracks.push(t);
+                    format!("Added to “{}”", p.name)
+                };
+                self.toast(&msg, ctx);
+            }
+        }
         self.save_now = true;
-        self.toast(&msg, ctx);
     }
 
     /// Starts or stops a short try-out of a YouTube video (from "Choose version").
