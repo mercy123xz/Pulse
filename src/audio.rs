@@ -184,6 +184,8 @@ pub struct Loading {
     fraction: Mutex<f32>,
     /// The engine has moved on from this song, so a reader waiting for more of it gives up.
     abandoned: AtomicBool,
+    /// Playback has caught up with the download and the audio thread is waiting for more.
+    waiting: AtomicBool,
 }
 
 impl Loading {
@@ -198,6 +200,9 @@ impl Loading {
     }
     fn abandon(&self) {
         self.abandoned.store(true, Ordering::SeqCst);
+    }
+    fn waiting(&self) -> bool {
+        self.waiting.load(Ordering::SeqCst)
     }
 }
 
@@ -224,8 +229,10 @@ impl Read for StreamReader {
             if self.buf.loading.abandoned.load(Ordering::SeqCst) {
                 return Ok(0);
             }
+            self.buf.loading.waiting.store(true, Ordering::SeqCst);
             st = self.buf.changed.wait_timeout(st, Duration::from_millis(100)).unwrap().0;
         }
+        self.buf.loading.waiting.store(false, Ordering::SeqCst);
         let start = self.pos as usize;
         if start >= st.bytes.len() {
             return Ok(0); // end of song
@@ -836,6 +843,24 @@ mod gapless_queue_tests {
         *buf.state.lock().unwrap() = BufState { bytes: wav, total: Some(total), done: true, cancelled: false };
         let decoder = build_decoder(StreamReader::new(&buf), Codec::Wav, Some(total), true).unwrap();
         Prepared { id: id.into(), decoder: StreamDecoder::new(decoder, None, None), duration: Duration::from_secs(1), buffered: Loading::at(1.0) }
+    }
+
+    /// A jump while the audio thread waits for the download waits for it too, instead of
+    /// freezing the window: clicking lyric lines on a stuck song froze Pulse.
+    #[test]
+    fn a_jump_while_the_song_waits_for_its_download_does_not_freeze() {
+        // Nothing reads the output here, like an audio thread stuck waiting for bytes.
+        let (engine, _output) = gapless_test_engine();
+        let loading = engine.shared.lock().unwrap().buffered.clone();
+        loading.waiting.store(true, Ordering::SeqCst);
+        let shared = engine.shared.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            engine.seek(Duration::from_millis(100));
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(2)).expect("the jump returned at once");
+        assert_eq!(shared.lock().unwrap().pending_seek, Some(Duration::from_millis(100)), "made once the download moves on");
     }
 
     fn queue_gapless_test_song(engine: &AudioEngine, id: &str, sample: i16) {
@@ -1452,12 +1477,14 @@ impl AudioEngine {
 
     /// Jumps to a place in the song. A place that hasn't downloaded yet is jumped to as
     /// soon as it has: the music waits meanwhile (see `seeking`), the window doesn't.
+    /// The same goes while the audio thread is waiting for the download: a jump is made
+    /// by that thread, and waiting here for it would freeze the window.
     pub fn seek(&self, to: Duration) {
         let mut sh = self.shared.lock().unwrap();
         let Some(p) = &sh.playing else { return };
         let (deck, duration) = (p.deck, p.duration);
         let have = sh.buffered.fraction();
-        if arrived(to, duration, have) {
+        if arrived(to, duration, have) && !sh.buffered.waiting() {
             sh.pending_seek = None;
             let _ = sh.decks[deck].try_seek(to);
             if !sh.paused {
@@ -1537,7 +1564,7 @@ fn monitor_step(sh: &mut Shared, fx: &Effects, effects: &Arc<SharedEffects>, sha
     // A jump that was waiting for its part of the song: make it once that part is here.
     if let Some(to) = sh.pending_seek {
         let have = sh.buffered.fraction();
-        if !arrived(to, p.duration, have) {
+        if !arrived(to, p.duration, have) || sh.buffered.waiting() {
             return;
         }
         sh.pending_seek = None;
