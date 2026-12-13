@@ -83,7 +83,7 @@
 
   // ------------------------------------------------------------------ Snow
   // A few slow, faint flakes behind the hero text. Off with reduce motion; stops when the
-  // hero is off screen or the tab is hidden, and draws about 30 times a second.
+  // hero is off screen or the tab is hidden; moves at the screen's frame rate.
   var hero = document.querySelector(".hero");
   if (hero && !still.matches) {
     var cv = document.createElement("canvas");
@@ -107,7 +107,6 @@
       raf = 0;
       if (!seen || document.hidden || still.matches) { ctx.clearRect(0, 0, W, H); return; }
       raf = requestAnimationFrame(tick);
-      if (t - last < 33) return;
       var dt = Math.min((t - last) / 1000, 0.1);
       last = t;
       ctx.clearRect(0, 0, W, H);

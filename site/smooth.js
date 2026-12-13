@@ -10,8 +10,10 @@
     smoothWheel: true,
     respectReducedMotion: false,
     anchors: { offset: -90 },
-    // Boxes that scroll on their own keep their own scrolling.
-    prevent: function (node) { return !!(node.closest && node.closest(".ask, .lightbox, .menu-panel, pre, .panels .shot, [data-lenis-prevent]")); }
+    // Boxes that scroll up and down on their own keep their own scrolling. Sideways scrollers
+    // (code blocks, the Browse pictures on phones) aren't listed: Lenis only takes vertical
+    // wheels, and listing them made the page stall when the pointer reached one mid-scroll.
+    prevent: function (node) { return !!(node.closest && node.closest(".ask, .lightbox, .menu-panel, [data-lenis-prevent]")); }
   });
   window.pulseLenis = lenis;
   requestAnimationFrame(function raf(t) { lenis.raf(t); requestAnimationFrame(raf); });
