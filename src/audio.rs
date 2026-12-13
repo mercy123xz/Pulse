@@ -164,39 +164,42 @@ impl std::fmt::Debug for Refresh {
     }
 }
 
-/// Where the rest of a song downloads from. It can change once, partway through: when
-/// requests keep failing, `renew` asks for a new link to the same file and the download
-/// carries on from the same byte.
+/// Where a song downloads from. It can change once: when a request on it fails, `renew`
+/// asks for a new link to the same file and the download carries on from the same byte.
 struct Link {
     now: Mutex<(String, Vec<(String, String)>)>,
     refresh: Option<Refresh>,
-    /// Whether the one new link has been asked for (a lock, so a second thread that
-    /// fails meanwhile waits for the answer instead of asking again).
+    /// Whether the one new link has been asked for (a lock, so other requests that fail
+    /// meanwhile wait for the answer and use it, instead of asking again).
     renewed: Mutex<bool>,
-    total: Option<u64>,
+    /// The file's size, once the first answer says it.
+    total: std::sync::OnceLock<u64>,
 }
 
 impl Link {
-    fn new(src: &StreamSource, total: Option<u64>) -> Self {
-        Link { now: Mutex::new((src.url.clone(), src.headers.clone())), refresh: src.refresh.clone(), renewed: Mutex::new(false), total }
+    fn new(src: &StreamSource) -> Self {
+        Link { now: Mutex::new((src.url.clone(), src.headers.clone())), refresh: src.refresh.clone(), renewed: Mutex::new(false), total: Default::default() }
     }
 
     fn get(&self) -> (String, Vec<(String, String)>) {
         self.now.lock().unwrap().clone()
     }
 
-    /// After the second failure in a row, once per song: switches to a new link, if it is
-    /// the same file (same size), so the bytes already here still fit.
-    fn renew(&self, failures: u64) {
-        let Some(refresh) = self.refresh.as_ref().filter(|_| failures >= 2) else { return };
+    /// A request on link `used` failed. The first time this happens in a song, asks for a new
+    /// link, used only if it is the same file (same size), so the bytes already here still
+    /// fit. True when the link now differs from `used` (just renewed, or by another request
+    /// meanwhile), so the request can be made again straight away.
+    fn renew(&self, used: &str) -> bool {
+        let differs = || self.now.lock().unwrap().0 != used;
+        let Some(refresh) = &self.refresh else { return false };
         let mut renewed = self.renewed.lock().unwrap();
         if std::mem::replace(&mut *renewed, true) {
-            return;
+            return differs();
         }
-        trace("audio data: the link keeps failing, asking for a new one");
-        let fresh = (refresh.0)().filter(|s| {
-            let size = s.content_length.or_else(|| crate::net::get_range(&s.url, &s.headers, 0, Some(0)).ok().and_then(|r| r.total));
-            self.total.is_some() && size == self.total
+        trace("audio data: the link failed, asking for a new one");
+        let fresh = (refresh.0)().filter(|s| match self.total.get() {
+            Some(&total) => s.content_length.or_else(|| crate::net::get_range(&s.url, &s.headers, 0, Some(0)).ok().and_then(|r| r.total)) == Some(total),
+            None => true, // nothing has arrived yet: any copy of this song will do
         });
         match fresh {
             Some(s) => {
@@ -205,6 +208,7 @@ impl Link {
             }
             None => trace("audio data: no new link to the same file"),
         }
+        differs()
     }
 }
 
@@ -365,7 +369,17 @@ fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'sta
         return Ok(StreamDecoder::new(inner, None, src.duration).traced(label));
     }
     trace(&format!("{label}: HTTP request to {} ({:?})", host_of(&src.url), src.codec));
-    let first = crate::net::get_range(&src.url, &src.headers, 0, Some(FIRST_CHUNK - 1)).inspect_err(|e| trace(&format!("{label}: request failed: {e}")))?;
+    let link = Arc::new(Link::new(src));
+    let first_request = || {
+        let (url, headers) = link.get();
+        (crate::net::get_range(&url, &headers, 0, Some(FIRST_CHUNK - 1)).inspect_err(|e| trace(&format!("{label}: request failed: {e}"))), url)
+    };
+    let first = match first_request() {
+        (Ok(first), _) => first,
+        // A link that's dead before anything played: a new one, straight away.
+        (Err(_), used) if link.renew(&used) => first_request().0?,
+        (Err(e), _) => return Err(e),
+    };
     trace(&format!(
         "{label}: first response in {} ms ({}, size {})",
         opened.elapsed().as_millis(),
@@ -376,6 +390,9 @@ fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'sta
         return Err("cancelled".into());
     }
     let total = first.total.or(src.content_length);
+    if let Some(t) = total {
+        let _ = link.total.set(t);
+    }
     let buf = Arc::new(StreamBuffer { loading: buffered.clone(), ..Default::default() });
     buf.state.lock().unwrap().total = total;
 
@@ -383,7 +400,7 @@ fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'sta
     // (ranges) and its size is known, the rest is fetched as several pieces at once.
     {
         let buf = buf.clone();
-        let link = Arc::new(Link::new(src, total));
+        let link = link.clone();
         let partial = first.partial;
         let body = first.body;
         let keep_as = src.keep_as.clone();
@@ -565,6 +582,8 @@ fn sequential_download(
 ) {
     let mut chunk = vec![0u8; 64 * 1024];
     let mut retries = 0u64;
+    // The link the current request was made on.
+    let mut used = link.get().0;
     let total = buf.state.lock().unwrap().total;
     let mut first_bytes = buf.state.lock().unwrap().bytes.is_empty();
     loop {
@@ -604,20 +623,19 @@ fn sequential_download(
                 if let Err(e) = &result {
                     trace(&format!("audio data: connection dropped at {} KB ({e}), resuming", have / 1024));
                     retries += 1;
-                    link.renew(retries);
-                    if !wait_to_retry(retries, still) {
+                    if !link.renew(&used) && !wait_to_retry(retries, still) {
                         return;
                     }
                 }
                 let end = until.or(total).map(|t| (have + CHUNK).min(t) - 1);
                 let (url, headers) = link.get();
+                used = url.clone();
                 match crate::net::get_range(&url, &headers, have, end) {
                     // The rest of the same file (a different size would not fit with what's here).
                     Ok(next) if total.is_none() || next.total == total => body = next.body,
                     _ => {
                         retries += 1;
-                        link.renew(retries);
-                        if !wait_to_retry(retries, still) {
+                        if !link.renew(&used) && !wait_to_retry(retries, still) {
                             return;
                         }
                     }
@@ -789,17 +807,30 @@ impl ParallelPieces {
 
     fn fetch(link: Arc<Link>, tx: std::sync::mpsc::Sender<(usize, Result<Vec<u8>, String>)>, i: usize, start: u64, end: u64) {
         std::thread::spawn(move || {
-            let (url, headers) = link.get();
-            let r = crate::net::get_range(&url, &headers, start, Some(end)).and_then(|mut r| {
+            let mut r = Self::get(&link, start, end);
+            // Failed on a link that has since been replaced (or is replaced now): once more on the new one.
+            if let Err((_, used)) = &r
+                && link.renew(used)
+            {
+                r = Self::get(&link, start, end);
+            }
+            let _ = tx.send((i, r.map_err(|(e, _)| e)));
+        });
+    }
+
+    /// Bytes `start..=end` on the link in use; a failure says which link it was.
+    fn get(link: &Link, start: u64, end: u64) -> Result<Vec<u8>, (String, String)> {
+        let (url, headers) = link.get();
+        crate::net::get_range(&url, &headers, start, Some(end))
+            .and_then(|mut r| {
                 let mut v = Vec::with_capacity((end - start + 1) as usize);
                 r.body.read_to_end(&mut v).map_err(|e| e.to_string())?;
                 if v.len() as u64 != end - start + 1 {
                     return Err("short piece".into());
                 }
                 Ok(v)
-            });
-            let _ = tx.send((i, r));
-        });
+            })
+            .map_err(|e| (e, url))
     }
 
     fn launch_next(&mut self) {
@@ -837,7 +868,6 @@ impl ParallelPieces {
                 }
                 Ok((i, Err(_))) => {
                     self.tries[i] += 1;
-                    self.link.renew(self.tries[i] as u64);
                     if !wait_to_retry(self.tries[i] as u64, still) {
                         return;
                     }
@@ -2056,13 +2086,12 @@ pub mod tests {
     /// longer leaves the song stuck: the quiet request is given up and resumed.
     #[test]
     fn a_download_that_goes_quiet_is_resumed() {
-        crate::net::IDLE_LIMIT_MS.store(1_000, Ordering::Relaxed);
         let data = wav_of(8);
         let url = stalling_server(data.clone(), 600 * 1024, 1);
-        let samples = within(Duration::from_secs(20), move || {
+        let samples = within(Duration::from_secs(5), move || {
             open_streaming_decoder(&source(url, Codec::Wav), || true, Loading::at(0.0)).expect("decoder").count()
         });
-        let samples = samples.expect("the song played to the end instead of getting stuck");
+        let samples = samples.expect("the song played on within 5 seconds instead of getting stuck");
         let secs = samples as f32 / (out_rate().get() as f32 * 2.0);
         assert!((secs - 8.0).abs() < 0.1, "every part of the song arrived, in order: {secs:.2} s");
     }
@@ -2071,7 +2100,6 @@ pub mod tests {
     /// a new one to the same file, once, and the song plays to the end.
     #[test]
     fn a_link_that_keeps_failing_is_replaced_once() {
-        crate::net::IDLE_LIMIT_MS.store(1_000, Ordering::Relaxed);
         let data = wav_of(8);
         let dead = stalling_server(data.clone(), 64 * 1024, usize::MAX);
         let good = slow_server(data, 4_000_000, true);
@@ -2084,9 +2112,39 @@ pub mod tests {
                 Some(source(good.clone(), Codec::Wav))
             }
         })));
-        let samples = within(Duration::from_secs(30), move || open_streaming_decoder(&src, || true, Loading::at(0.0)).expect("decoder").count());
-        let secs = samples.expect("finished") as f32 / (out_rate().get() as f32 * 2.0);
+        let samples = within(Duration::from_secs(5), move || open_streaming_decoder(&src, || true, Loading::at(0.0)).expect("decoder").count());
+        let secs = samples.expect("played on, on the new link, within 5 seconds") as f32 / (out_rate().get() as f32 * 2.0);
         assert!((secs - 8.0).abs() < 0.1, "the whole song, from both links, in order: {secs:.2} s");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "asked for a new link once");
+    }
+
+    /// A link that is already dead when the song starts (the server refuses it) gets a new
+    /// one straight away, instead of the song failing.
+    #[test]
+    fn a_link_dead_before_playing_gets_a_new_one() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead = format!("http://{}/audio", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut s = stream.unwrap();
+                let _ = std::io::Read::read(&mut s, &mut [0u8; 4096]);
+                let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let good = slow_server(wav_of(8), 4_000_000, true);
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut src = source(dead, Codec::Wav);
+        src.refresh = Some(Refresh(Arc::new({
+            let asked = asked.clone();
+            move || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Some(source(good.clone(), Codec::Wav))
+            }
+        })));
+        let samples = within(Duration::from_secs(5), move || open_streaming_decoder(&src, || true, Loading::at(0.0)).map(|d| d.count()));
+        let samples = samples.expect("within 5 seconds").expect("it played instead of failing");
+        let secs = samples as f32 / (out_rate().get() as f32 * 2.0);
+        assert!((secs - 8.0).abs() < 0.1, "the whole song: {secs:.2} s");
         assert_eq!(asked.load(Ordering::SeqCst), 1, "asked for a new link once");
     }
 

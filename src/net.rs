@@ -73,9 +73,19 @@ pub fn get_range_or_eof(url: &str, headers: &[(String, String)], start: u64, end
             req = req.header(k.as_str(), v.as_str());
         }
     }
+    // Pieces of songs: a server that doesn't answer within seconds is treated as broken, so
+    // the song can go on another way (try again, or a new link) within about 5 seconds.
     // The cap on the whole body only ends a connection that went quiet for good (see
     // `IdleLimited`, which gives up on it much sooner).
-    let resp = req.config().http_status_as_error(false).timeout_recv_body(Some(Duration::from_secs(600))).build().call().map_err(friendly_error)?;
+    let resp = req
+        .config()
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(4)))
+        .timeout_recv_response(Some(Duration::from_secs(3)))
+        .timeout_recv_body(Some(Duration::from_secs(600)))
+        .build()
+        .call()
+        .map_err(friendly_error)?;
     let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     if resp.status() == 416 && start > 0
         && header("content-range").and_then(|cr| cr.trim().strip_prefix("bytes */").and_then(|n| n.parse::<u64>().ok())) == Some(start)
@@ -99,8 +109,10 @@ pub fn get_range_or_eof(url: &str, headers: &[(String, String)], start: u64, end
 }
 
 /// How long a download may receive nothing before it counts as dropped. A server can stop
-/// sending and still keep the connection open; without a limit that waits forever.
-pub static IDLE_LIMIT_MS: AtomicU64 = AtomicU64::new(10_000);
+/// sending and still keep the connection open; without a limit that waits forever. Short,
+/// so a song that stalls plays again within about 5 seconds; a slow but working connection
+/// that trips it only costs one more request, which picks up from the same byte.
+pub static IDLE_LIMIT_MS: AtomicU64 = AtomicU64::new(2_000);
 
 /// A response body read on a helper thread, so that a read which receives nothing for
 /// `IDLE_LIMIT_MS` can give up (a timed-out error) instead of waiting forever.
