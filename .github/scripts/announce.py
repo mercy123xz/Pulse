@@ -39,9 +39,16 @@ def x_summary(body: str) -> str:
     return " ".join(m.group(1).split()) if m else ""
 
 
+def image(body: str) -> str:
+    """The release's own picture (`<!-- image: release/1.7.0.png -->`, under assets/), else the banner."""
+    m = re.search(r"<!--\s*image:\s*(\S+?)\s*-->", body)
+    return f"{RAW}/{m.group(1)}" if m else f"{RAW}/discord-banner-small.png"
+
+
 def to_discord(md: str) -> str:
-    """Release-notes Markdown as Discord shows it: bullets, no HTML comments."""
+    """Release-notes Markdown as Discord shows it: bullets, no HTML comments or pictures."""
     md = re.sub(r"<!--.*?-->", "", md, flags=re.S)
+    md = re.sub(r"^!\[[^\]]*\]\([^)]*\)\s*$", "", md, flags=re.M)
     md = re.sub(r"^- ", "• ", md, flags=re.M)
     md = re.sub(r"\n{3,}", "\n\n", md)
     return md.strip()
@@ -71,7 +78,7 @@ def discord(version: str, page: str, body: str) -> None:
             "avatar_url": f"{RAW}/discord-avatar.png",
             "content": "@everyone",
             "allowed_mentions": {"parse": ["everyone"]},
-            "embeds": [{"title": f"Pulse {version} is out 🎉", "url": page, "description": text, "color": 0x8B5CF6, "image": {"url": f"{RAW}/discord-banner-small.png"}}],
+            "embeds": [{"title": f"Pulse {version} is out 🎉", "url": page, "description": text, "color": 0x8B5CF6, "image": {"url": image(body)}}],
         },
         {"User-Agent": "release-bot"},
     )

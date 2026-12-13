@@ -193,6 +193,9 @@ pub struct LocalPlaylist {
     /// What was last sent there (see `LocalPlaylist::fingerprint`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub published: u64,
+    /// The sort this playlist was last shown with, so it opens the same way next time.
+    #[serde(default, skip_serializing_if = "SortBy::is_custom")]
+    pub sort: SortBy,
 }
 
 fn is_zero_u64(n: &u64) -> bool {
@@ -241,7 +244,7 @@ pub struct ListView {
     pub sort: SortBy,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SortBy {
     #[default]
     Custom,
@@ -253,6 +256,10 @@ pub enum SortBy {
 }
 
 impl SortBy {
+    pub fn is_custom(&self) -> bool {
+        *self == SortBy::Custom
+    }
+
     pub const ALL: [SortBy; 6] = [SortBy::Custom, SortBy::Title, SortBy::Artist, SortBy::Album, SortBy::RecentlyAdded, SortBy::Duration];
 
     pub fn label(self) -> &'static str {
@@ -277,6 +284,35 @@ pub struct ImportJob {
 /// Seconds since 1970, for "Date added".
 pub fn now_unix() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// The local month (1–12) and hour (0–23), from Windows when possible.
+pub fn local_clock() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            dow: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            ms: u16,
+        }
+        unsafe extern "system" {
+            fn GetLocalTime(t: *mut SystemTime);
+        }
+        let mut t = SystemTime { year: 0, month: 1, dow: 0, day: 0, hour: 12, minute: 0, second: 0, ms: 0 };
+        // SAFETY: GetLocalTime only writes the struct we pass.
+        unsafe { GetLocalTime(&mut t) };
+        (t.month as u32, t.hour as u32)
+    }
+    #[cfg(not(windows))]
+    {
+        (crate::account::today().1, ((now_unix() / 3600) % 24) as u32)
+    }
 }
 
 /// Every typed word is found in the song's title, artists or album: as part of a word
@@ -453,6 +489,9 @@ pub struct Saved {
     pub last_queue: Vec<Track>,
     pub last_queue_pos: usize,
     pub last_position: f32,
+    /// The sort Liked Songs and Local Files were last shown with.
+    pub liked_sort: SortBy,
+    pub local_sort: SortBy,
 }
 
 /// Your profile, kept on this computer.
@@ -507,6 +546,8 @@ impl Default for Saved {
             last_queue: vec![],
             last_queue_pos: 0,
             last_position: 0.0,
+            liked_sort: SortBy::Custom,
+            local_sort: SortBy::Custom,
         }
     }
 }
@@ -520,7 +561,7 @@ fn offline_source(track: &Track, downloaded: Option<&std::path::Path>) -> Option
     }
     let path = downloaded.filter(|p| p.is_file())?;
     let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("m4a");
-    Some(Ok(StreamSource {
+    Some(Ok(StreamSource { refresh: None,
         url: format!("file://{}", path.display()),
         headers: vec![],
         codec: crate::audio::Codec::from_extension(ext).unwrap_or(crate::audio::Codec::Mp4),
@@ -723,8 +764,41 @@ fn warm_one(
     }
     in_flight.lock().unwrap().insert(dl.clone());
     let ext = if src.codec == crate::audio::Codec::Mp3 { "mp3" } else { "m4a" };
-    keep_ahead(&src, &crate::audiocache::path_for(&t.id, ext));
+    if keep_ahead(&src, &crate::audiocache::path_for(&t.id, ext)) {
+        note_kept_ahead(&t.id);
+    }
     in_flight.lock().unwrap().remove(&dl);
+}
+
+/// Songs queued to download ahead this session: why, and when the download finished.
+/// Only for the log, to see how often a song downloaded ahead is played later.
+type AheadRecord = Mutex<HashMap<String, (&'static str, Option<Instant>)>>;
+
+fn ahead_record() -> &'static AheadRecord {
+    static M: std::sync::OnceLock<AheadRecord> = std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+fn note_ahead(ids: &[String], why: &'static str) {
+    let mut m = ahead_record().lock().unwrap();
+    for id in ids {
+        m.entry(id.clone()).or_insert((why, None)).0 = why;
+    }
+}
+
+fn note_kept_ahead(id: &str) {
+    if let Some(e) = ahead_record().lock().unwrap().get_mut(id) {
+        e.1 = Some(Instant::now());
+        crate::audio::trace(&format!("ahead: kept {id} on this PC ({})", e.0));
+    }
+}
+
+/// The log line for a song that plays from disk.
+fn disk_play_note(id: &str) -> String {
+    match ahead_record().lock().unwrap().get(id) {
+        Some((why, Some(at))) => format!("link: on this PC, downloaded ahead ({why}) {} s ago", at.elapsed().as_secs()),
+        _ => "link: on this PC (kept earlier: played before, downloaded, or downloaded ahead in an earlier session)".into(),
+    }
 }
 
 /// Downloads a song into the kept-songs store at `dest`. False if it couldn't.
@@ -886,6 +960,41 @@ pub struct ChooseVersion {
     rx: Option<Receiver<Result<Vec<crate::youtube::SearchEntry>, String>>>,
 }
 
+/// Where a custom song goes once the link has been read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CustomTarget {
+    Playlist(usize),
+    Liked,
+}
+
+/// The "Add custom song" window: a pasted YouTube or SoundCloud link, and what it turned out to be.
+pub struct AddCustom {
+    /// Where the song goes.
+    pub target: CustomTarget,
+    pub link: String,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// The song found at the link; the title and artist below can be changed before adding.
+    pub found: Option<Track>,
+    pub title: String,
+    pub artist: String,
+    rx: Option<Receiver<Result<Track, String>>>,
+}
+
+/// A short try-out of a "Choose version" result, played on its own so the queue is untouched.
+pub struct Preview {
+    pub video: String,
+    /// Where in the video the try-out starts (the intro is skipped).
+    start: Duration,
+    seeked: bool,
+    began: Instant,
+    /// The main player was playing and is paused meanwhile.
+    resume_main: bool,
+}
+
+/// How long a try-out plays.
+const PREVIEW_LENGTH: Duration = Duration::from_secs(15);
+
 /// Keeps an imported song's known video when Deezer finds its proper id.
 fn copy_rematched_video(ids: &Mutex<HashMap<String, String>>, old: &str, new: &str) {
     let mut ids = ids.lock().unwrap();
@@ -1043,6 +1152,8 @@ pub struct App {
     autoplay_retry_at: Option<Instant>,
     /// Songs added by autoplay (shown under their own heading in the queue).
     pub autoplay_ids: HashSet<String>,
+    /// Windows' media keys and now-playing card.
+    pub media: crate::media::Media,
     /// The song you picked that autoplay is playing songs like.
     pub radio_seed: Option<Track>,
     /// Its songs not queued yet: they go in a few at a time, so the queue stays short and a
@@ -1063,6 +1174,11 @@ pub struct App {
     credits_rx: Option<Receiver<Result<crate::deezer::Credits, String>>>,
     /// "Choose version" window.
     pub choose: Option<ChooseVersion>,
+    /// "Add custom song" window.
+    pub add_custom: Option<AddCustom>,
+    /// The try-out playing in "Choose version", and the player it uses (opened on first use).
+    pub preview: Option<Preview>,
+    preview_engine: Option<AudioEngine>,
     /// Featured-artist lookups: waiting, and results coming back.
     featured_queue: std::collections::VecDeque<u64>,
     featured_busy: bool,
@@ -1276,6 +1392,7 @@ impl App {
             advance_when_autoplay_arrives: false,
             autoplay_retry_at: None,
             autoplay_ids: HashSet::new(),
+            media: Default::default(),
             radio_seed: None,
             radio_pool: VecDeque::new(),
             toast: None,
@@ -1286,6 +1403,9 @@ impl App {
             credits: None,
             credits_rx: None,
             choose: None,
+            add_custom: None,
+            preview: None,
+            preview_engine: None,
             cache_size: None,
             trim_memory_at: None,
             idle_trim_at: Instant::now(),
@@ -1562,6 +1682,38 @@ impl App {
 
     // ---------------------------------------------------------------- navigation
 
+    /// Where the open list keeps the sort it was last shown with: on the playlist itself,
+    /// or in the library for Liked Songs and Local Files. Other pages don't remember one.
+    fn remembered_sort(&mut self) -> Option<&mut SortBy> {
+        match self.route {
+            Route::Local(i) => self.saved.playlists.get_mut(i).map(|p| &mut p.sort),
+            Route::Liked => Some(&mut self.saved.liked_sort),
+            Route::LocalFiles => Some(&mut self.saved.local_sort),
+            _ => None,
+        }
+    }
+
+    /// Starts the page just opened (by a link, Back or Forward) as itself: its own remembered
+    /// sort, no search or filter left over from the page before, and nothing selected.
+    fn enter_page(&mut self) {
+        self.list_view = ListView { sort: self.remembered_sort().map_or(SortBy::Custom, |s| *s), ..Default::default() };
+        // Liked Songs, Recently Played, Local Files and the playlists are all one table as
+        // far as the selection is concerned, so the anchor has to go with the rows. Left
+        // behind, a Shift+click on the next page would reach back to a row number that page
+        // may not have.
+        self.selection.1.clear();
+        self.selection.2 = None;
+    }
+
+    /// Sorts the open list and remembers it for next time.
+    pub fn set_sort(&mut self, sort: SortBy) {
+        self.list_view.sort = sort;
+        if let Some(kept) = self.remembered_sort() {
+            *kept = sort;
+            self.save_now = true;
+        }
+    }
+
     pub fn navigate(&mut self, route: Route, ctx: &egui::Context) {
         // Your own public profile is part of your profile page (one page, not two).
         let route = match route {
@@ -1594,9 +1746,8 @@ impl App {
             self.back.push(old);
         }
         self.forward.clear();
-        self.list_view = ListView::default();
         self.highlight = None;
-        self.selection.1.clear();
+        self.enter_page();
         self.featured_queue.clear();
         // Lookups for the page we left aren't needed any more.
         for t in self.views_queue.drain(..) {
@@ -1617,12 +1768,14 @@ impl App {
     pub fn go_back(&mut self, ctx: &egui::Context) {
         if let Some(r) = self.back.pop() {
             self.forward.push(std::mem::replace(&mut self.route, r));
+            self.enter_page();
             self.ensure_loaded(ctx);
         }
     }
     pub fn go_forward(&mut self, ctx: &egui::Context) {
         if let Some(r) = self.forward.pop() {
             self.back.push(std::mem::replace(&mut self.route, r));
+            self.enter_page();
             self.ensure_loaded(ctx);
         }
     }
@@ -1853,6 +2006,7 @@ impl App {
             self.trim_page_cache();
         }
         self.receive_credits();
+        self.update_preview(ctx);
         self.receive_artist_lookup(ctx);
         self.receive_popular_searches();
         self.receive_account(ctx);
@@ -2954,7 +3108,7 @@ impl App {
         const WEEK: u64 = 7 * 86_400;
         let now = now_unix();
         for t in tracks.iter().take(60) {
-            if crate::local::is_local(&t.id) || self.views_pending.contains(&t.id) || self.views_failed.contains(&t.id) {
+            if crate::local::is_local(&t.id) || crate::custom::is_custom(&t.id) || self.views_pending.contains(&t.id) || self.views_failed.contains(&t.id) {
                 continue;
             }
             if self.saved.views.get(&t.id).is_some_and(|(_, at)| now.saturating_sub(*at) < WEEK) {
@@ -3248,12 +3402,12 @@ impl App {
         if self.liked_ids.remove(&t.id) {
             self.saved.liked.retain(|x| x.id != t.id);
             self.saved.liked_added.remove(&t.id);
-            self.toast("Removed from Liked Songs", ctx);
+            self.toast(crate::i18n::tr("Removed from Liked Songs"), ctx);
         } else {
             self.liked_ids.insert(t.id.clone());
             self.saved.liked.insert(0, t.clone());
             self.saved.liked_added.insert(t.id.clone(), now_unix());
-            self.toast("Saved to Liked Songs", ctx);
+            self.toast(crate::i18n::tr("Saved to Liked Songs"), ctx);
         }
     }
 
@@ -3509,7 +3663,7 @@ impl App {
             n += 1;
         }
         let added = added_in_order(&p.tracks, now);
-        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: p.tracks.clone(), cover: None, added, public_id: None, published: 0 });
+        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: p.tracks.clone(), cover: None, added, ..Default::default() });
         self.save_now = true;
         self.toast(&format!("{} “{name}”", crate::i18n::tr("Saved a copy:")), ctx);
     }
@@ -3683,11 +3837,26 @@ impl App {
         let quality = self.saved.settings.stream_quality;
         // Songs are being played: keep a yt-dlp ready for the next one.
         crate::youtube::get_ready(quality);
+        // A link that stops working partway through is replaced by a new one for the same
+        // video (no search, no switch to SoundCloud), which is also kept for playing it again.
+        let refresh = {
+            let (track, ids, prefetched) = (track.clone(), ids.clone(), prefetched.clone());
+            crate::audio::Refresh(Arc::new(move || {
+                let video = ids.lock().unwrap().get(&track.id).cloned()?;
+                let (src, _) = crate::youtube::resolve(&track, Some(video), quality, false, &|_| {}).ok()?;
+                prefetched.lock().unwrap().insert(track.id.clone(), (src.clone(), Instant::now()));
+                Some(src)
+            }))
+        };
+        let renewable = move |mut src: StreamSource| {
+            src.refresh = Some(refresh.clone());
+            src
+        };
         Box::new(move |status| {
             // Already being found (the pointer rested on it, or it's next in the queue):
             // wait for that instead of starting over, unless audio is ready on disk.
             if let Some(src) = offline_or_wait(&track, offline.as_deref(), &in_flight) {
-                crate::audio::trace("link: on this PC (downloaded or kept)");
+                crate::audio::trace(&disk_play_note(&track.id));
                 return src;
             }
             // Kept (not taken) so playing the same song again soon skips the lookup too.
@@ -3696,7 +3865,7 @@ impl App {
                 && at.elapsed() < LINK_LIFETIME
             {
                 crate::audio::trace(&format!("link: found ahead of time, ready {} ms before it was needed", at.elapsed().as_millis()));
-                return Ok(kept_for_next_time(src, &track));
+                return Ok(renewable(kept_for_next_time(src, &track)));
             }
             let known = ids.lock().unwrap().get(&track.id).cloned();
             crate::audio::trace(if known.is_some() { "link: asking yt-dlp now (video already known, no search)" } else { "link: searching YouTube now, then asking yt-dlp" });
@@ -3714,7 +3883,7 @@ impl App {
                 Ok((src, video)) => {
                     ids.lock().unwrap().insert(track.id.clone(), video);
                     prefetched.lock().unwrap().insert(track.id.clone(), (src.clone(), Instant::now()));
-                    Ok(kept_for_next_time(src, &track))
+                    Ok(renewable(kept_for_next_time(src, &track)))
                 }
                 Err(e) => {
                     // A saved video id may have gone away: forget it so the next try searches again.
@@ -3843,6 +4012,8 @@ impl App {
         if wanted.is_empty() {
             return;
         }
+        let ids: Vec<String> = wanted.iter().map(|t| t.id.clone()).collect();
+        note_ahead(&ids, if first { "next in queue" } else { "list opened" });
         {
             let mut q = self.warm_queue.lock().unwrap();
             q.retain(|t| !wanted.iter().any(|w| w.id == t.id));
@@ -4045,6 +4216,133 @@ impl App {
         self.highlight = Some((t.id.clone(), now));
     }
 
+    /// Opens "Add custom song" for a playlist or for Liked Songs.
+    pub fn open_add_custom(&mut self, target: CustomTarget) {
+        self.add_custom = Some(AddCustom { target, link: String::new(), busy: false, error: None, found: None, title: String::new(), artist: String::new(), rx: None });
+    }
+
+    /// Reads the pasted link in the background.
+    pub fn read_custom_link(&mut self, ctx: &egui::Context) {
+        let Some(a) = &mut self.add_custom else { return };
+        match crate::custom::parse(&a.link) {
+            Err(e) => a.error = Some(e),
+            Ok(link) => {
+                let (tx, rx) = channel();
+                let ctx2 = ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::custom::fetch(&link));
+                    ctx2.request_repaint();
+                });
+                (a.busy, a.error, a.found, a.rx) = (true, None, None, Some(rx));
+            }
+        }
+    }
+
+    /// Puts the found song into its playlist.
+    pub fn add_custom_song(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.add_custom.take() else { return };
+        let Some(mut t) = a.found else { return };
+        if !a.title.trim().is_empty() {
+            t.title = a.title.trim().to_string();
+        }
+        if !a.artist.trim().is_empty() {
+            t.artist.name = a.artist.trim().to_string();
+        }
+        match a.target {
+            // Liked Songs keeps the list, the ids and a cached view in step, so the song
+            // goes in the same way the heart puts it there.
+            CustomTarget::Liked => {
+                if self.liked_ids.contains(&t.id) {
+                    self.toast(crate::i18n::tr("Already in Liked Songs"), ctx);
+                } else {
+                    self.toggle_like(&t, ctx);
+                }
+            }
+            CustomTarget::Playlist(i) => {
+                let Some(p) = self.saved.playlists.get_mut(i) else { return };
+                let msg = if p.tracks.iter().any(|x| x.id == t.id) {
+                    format!("Already in “{}”", p.name)
+                } else {
+                    p.added.insert(t.id.clone(), now_unix());
+                    p.tracks.push(t);
+                    format!("Added to “{}”", p.name)
+                };
+                self.toast(&msg, ctx);
+            }
+        }
+        self.save_now = true;
+    }
+
+    /// Starts or stops a short try-out of a YouTube video (from "Choose version").
+    pub fn toggle_preview(&mut self, video: &str, length: Option<f64>, ctx: &egui::Context) {
+        if self.preview.as_ref().is_some_and(|p| p.video == video) {
+            self.stop_preview();
+            return;
+        }
+        self.stop_preview();
+        let resume_main = self.current.is_some() && !self.audio.is_paused();
+        if resume_main {
+            self.audio.pause();
+        }
+        let engine = self.preview_engine.get_or_insert_with(AudioEngine::new);
+        engine.set_volume(self.saved.volume);
+        let id = video.to_string();
+        let len = Duration::from_secs_f64(length.filter(|l| l.is_finite() && *l > 0.0).unwrap_or(180.0));
+        // Past the intro, but far enough from the end for the whole try-out.
+        let start = len.mul_f32(0.3).min(len.saturating_sub(PREVIEW_LENGTH + Duration::from_secs(5))).min(Duration::from_secs(60));
+        engine.load(
+            &format!("preview:{video}"),
+            len,
+            Box::new(move |status| {
+                status("Loading preview…");
+                crate::youtube::preview_source(&id)
+            }),
+            false,
+            ctx.clone(),
+        );
+        self.preview = Some(Preview { video: video.to_string(), start, seeked: false, began: Instant::now(), resume_main });
+    }
+
+    pub fn stop_preview(&mut self) {
+        if let Some(p) = self.preview.take() {
+            if let Some(e) = &self.preview_engine {
+                e.stop();
+            }
+            if p.resume_main && self.current.is_some() {
+                self.audio.play();
+            }
+        }
+    }
+
+    /// Moves a try-out along (called every frame): jumps past the intro, and ends it.
+    fn update_preview(&mut self, ctx: &egui::Context) {
+        let Some(p) = &mut self.preview else { return };
+        let Some(e) = &self.preview_engine else { return };
+        let state = e.load_state();
+        let over = match &state {
+            LoadState::Failed(_) => true,
+            LoadState::Ready => {
+                if !p.seeked {
+                    p.seeked = true;
+                    e.seek(p.start);
+                }
+                e.finished() || (p.seeked && e.position() >= p.start + PREVIEW_LENGTH)
+            }
+            _ => false,
+        } || p.began.elapsed() > Duration::from_secs(60 + PREVIEW_LENGTH.as_secs());
+        // The window was closed, or something else started playing.
+        let orphaned = self.choose.is_none();
+        if let LoadState::Failed(msg) = &state {
+            let msg = msg.clone();
+            self.toast(&msg, ctx);
+        }
+        if over || orphaned {
+            self.stop_preview();
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
     /// Opens "Choose version" for a song and searches YouTube for it.
     pub fn open_choose(&mut self, t: Track, ctx: &egui::Context) {
         let query = format!("{} {}", t.all_artists(), t.title);
@@ -4112,6 +4410,20 @@ impl App {
 
     /// Checks whether credits finished loading (called every frame).
     pub fn receive_credits(&mut self) {
+        if let Some(a) = &mut self.add_custom
+            && let Some(rx) = &a.rx
+            && let Ok(r) = rx.try_recv()
+        {
+            a.busy = false;
+            a.rx = None;
+            match r {
+                Ok(t) => {
+                    (a.title, a.artist) = (t.title.clone(), t.artist.name.clone());
+                    a.found = Some(t);
+                }
+                Err(e) => a.error = Some(e),
+            }
+        }
         if let Some(c) = &mut self.choose
             && let Some(rx) = &c.rx
             && let Ok(r) = rx.try_recv()
@@ -4335,6 +4647,7 @@ impl eframe::App for App {
         }
         // The title bar in the theme's colours (Windows draws it white otherwise).
         crate::titlebar::match_theme(frame, &ctx);
+        crate::media::sync(self, frame, &ctx);
         // Developer check: PULSE_DEBUG_REPAINT=1 prints what asked for each redraw.
         static DEBUG_REPAINT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *DEBUG_REPAINT.get_or_init(|| std::env::var_os("PULSE_DEBUG_REPAINT").is_some()) {
@@ -4592,6 +4905,17 @@ mod share_tests {
     }
 
     #[test]
+    fn playlists_keep_their_sort() {
+        let old: LocalPlaylist = serde_json::from_str(r#"{"name":"a","tracks":[]}"#).unwrap();
+        assert_eq!(old.sort, SortBy::Custom);
+        let json = serde_json::to_string(&LocalPlaylist { sort: SortBy::RecentlyAdded, ..Default::default() }).unwrap();
+        assert_eq!(serde_json::from_str::<LocalPlaylist>(&json).unwrap().sort, SortBy::RecentlyAdded);
+        assert!(!serde_json::to_string(&LocalPlaylist::default()).unwrap().contains("sort"));
+        let saved: Saved = serde_json::from_str("{}").unwrap();
+        assert_eq!((saved.liked_sort, saved.local_sort), (SortBy::Custom, SortBy::Custom));
+    }
+
+    #[test]
     fn imported_songs_sort_by_recently_added() {
         let list = vec![song("a", "A", "X", "1", 1), song("b", "B", "X", "1", 1), song("c", "C", "X", "1", 1)];
         let view = ListView { sort: SortBy::RecentlyAdded, ..Default::default() };
@@ -4710,7 +5034,7 @@ mod ahead_tests {
     fn songs_loaded_ahead_land_in_the_kept_songs() {
         let song: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
         let url = crate::audio::tests::slow_server(song.clone(), 40_000_000, true);
-        let src = StreamSource {
+        let src = StreamSource { refresh: None,
             url,
             headers: vec![],
             codec: crate::audio::Codec::Mp4,
@@ -4727,7 +5051,7 @@ mod ahead_tests {
         assert_eq!(std::fs::read(&dest).unwrap(), song);
         assert!(!dest.with_extension("ahead").exists(), "no half file left behind");
         // A server that's gone: nothing kept, nothing left behind.
-        let gone = StreamSource { url: "http://127.0.0.1:9/x".into(), ..src };
+        let gone = StreamSource { refresh: None, url: "http://127.0.0.1:9/x".into(), ..src };
         assert!(!keep_ahead(&gone, &dir.join("dz_2.m4a")));
         assert!(!dir.join("dz_2.m4a").exists() && !dir.join("dz_2.ahead").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -4964,5 +5288,23 @@ mod queue_isolation_tests {
         let (q, pos, _) = build_queue(&library, 37, true, &mut StdRng::seed_from_u64(0));
         assert_eq!((ids(&q), pos, q[0].id.as_str()), (ids(&library), 0, "lib37"));
         assert_ne!(q, library, "actually shuffled");
+    }
+}
+
+#[cfg(test)]
+mod disk_note_tests {
+    use super::{disk_play_note, note_ahead, note_kept_ahead};
+
+    #[test]
+    fn a_disk_play_says_whether_it_was_downloaded_ahead() {
+        note_ahead(&["t:list1".to_string(), "t:list2".to_string()], "list opened");
+        note_ahead(&["t:next".to_string()], "next in queue");
+        note_kept_ahead("t:list1");
+        note_kept_ahead("t:next");
+        assert!(disk_play_note("t:list1").contains("downloaded ahead (list opened)"));
+        assert!(disk_play_note("t:next").contains("downloaded ahead (next in queue)"));
+        // Queued but never finished downloading, or never queued: kept from before.
+        assert!(disk_play_note("t:list2").contains("kept earlier"));
+        assert!(disk_play_note("t:other").contains("kept earlier"));
     }
 }

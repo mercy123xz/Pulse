@@ -2,6 +2,8 @@
 
 use std::io::Read;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 pub const USER_AGENT: &str = concat!("Pulse/", env!("CARGO_PKG_VERSION"), " (https://github.com/mercy123xz/Pulse)");
@@ -71,7 +73,19 @@ pub fn get_range_or_eof(url: &str, headers: &[(String, String)], start: u64, end
             req = req.header(k.as_str(), v.as_str());
         }
     }
-    let resp = req.config().http_status_as_error(false).build().call().map_err(friendly_error)?;
+    // Pieces of songs: a server that doesn't answer within seconds is treated as broken, so
+    // the song can go on another way (try again, or a new link) within about 5 seconds.
+    // The cap on the whole body only ends a connection that went quiet for good (see
+    // `IdleLimited`, which gives up on it much sooner).
+    let resp = req
+        .config()
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(4)))
+        .timeout_recv_response(Some(Duration::from_secs(3)))
+        .timeout_recv_body(Some(Duration::from_secs(600)))
+        .build()
+        .call()
+        .map_err(friendly_error)?;
     let header = |name: &str| resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
     if resp.status() == 416 && start > 0
         && header("content-range").and_then(|cr| cr.trim().strip_prefix("bytes */").and_then(|n| n.parse::<u64>().ok())) == Some(start)
@@ -91,7 +105,56 @@ pub fn get_range_or_eof(url: &str, headers: &[(String, String)], start: u64, end
         header("content-length").and_then(|v| v.parse::<u64>().ok())
     };
     let body = resp.into_body().into_with_config().limit(u64::MAX).reader();
-    Ok(Some(RangeResponse { body: Box::new(body), total, partial }))
+    Ok(Some(RangeResponse { body: Box::new(IdleLimited::new(Box::new(body))), total, partial }))
+}
+
+/// How long a download may receive nothing before it counts as dropped. A server can stop
+/// sending and still keep the connection open; without a limit that waits forever. Short,
+/// so a song that stalls plays again within about 5 seconds; a slow but working connection
+/// that trips it only costs one more request, which picks up from the same byte.
+pub static IDLE_LIMIT_MS: AtomicU64 = AtomicU64::new(2_000);
+
+/// A response body read on a helper thread, so that a read which receives nothing for
+/// `IDLE_LIMIT_MS` can give up (a timed-out error) instead of waiting forever.
+struct IdleLimited {
+    rx: Receiver<std::io::Result<Vec<u8>>>,
+    chunk: Vec<u8>,
+    at: usize,
+}
+
+impl IdleLimited {
+    fn new(mut body: Box<dyn Read + Send>) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        std::thread::spawn(move || {
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let r = body.read(&mut buf).map(|n| buf[..n].to_vec());
+                let stop = !matches!(&r, Ok(v) if !v.is_empty());
+                // Nobody is reading any more (the song moved on): stop.
+                if tx.send(r).is_err() || stop {
+                    return;
+                }
+            }
+        });
+        IdleLimited { rx, chunk: vec![], at: 0 }
+    }
+}
+
+impl Read for IdleLimited {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if self.at == self.chunk.len() {
+            match self.rx.recv_timeout(Duration::from_millis(IDLE_LIMIT_MS.load(Ordering::Relaxed))) {
+                Ok(Ok(v)) => (self.chunk, self.at) = (v, 0),
+                Ok(Err(e)) => return Err(e),
+                Err(RecvTimeoutError::Timeout) => return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "nothing arrived for a while")),
+                Err(RecvTimeoutError::Disconnected) => return Ok(0),
+            }
+        }
+        let n = out.len().min(self.chunk.len() - self.at);
+        out[..n].copy_from_slice(&self.chunk[self.at..self.at + n]);
+        self.at += n;
+        Ok(n)
+    }
 }
 
 /// Downloads `url` into memory, reporting progress as (bytes so far, total if known).

@@ -155,12 +155,19 @@ jobs:
             echo "::warning::PULSE_SIGNING_KEY isn't set: this installer is unsigned, so Pulse won't install it by itself."
             exit 0
           fi
-          # OpenSSL 3 signs Ed25519 over the whole file (-rawin). Git for Windows has it.
+          # OpenSSL 3 or newer signs Ed25519 over the whole file (-rawin). Git for Windows has
+          # it: in /ucrt64 since Git for Windows 2.56, in /mingw64 before.
           openssl=""
-          for o in /mingw64/bin/openssl /usr/bin/openssl openssl; do
-            if "$o" version 2>/dev/null | grep -q '^OpenSSL 3'; then openssl="$o"; break; fi
+          candidates=(/ucrt64/bin/openssl /mingw64/bin/openssl /usr/bin/openssl "/c/Program Files/OpenSSL/bin/openssl" "/c/Program Files/OpenSSL-Win64/bin/openssl" openssl)
+          for o in "${candidates[@]}"; do
+            if "$o" version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then openssl="$o"; break; fi
           done
-          [ -n "$openssl" ] || { echo "::error::OpenSSL 3 not found"; exit 1; }
+          if [ -z "$openssl" ]; then
+            echo "::error::OpenSSL 3 or newer not found"
+            for o in "${candidates[@]}"; do echo "$o: $("$o" version 2>&1 | head -1 || true)"; done
+            exit 1
+          fi
+          echo "Signing with $openssl ($("$openssl" version))"
           umask 077
           key="$RUNNER_TEMP/pulse-signing-key.pem"
           trap 'rm -f "$key"' EXIT

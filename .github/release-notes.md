@@ -1,6 +1,25 @@
 **Download `PulseSetup` below and run it** to install Pulse (no administrator password needed).
 Works on any 64-bit Windows 10 or 11 PC.
 
+## Pulse 1.7.0
+<!-- x: A Christmas theme for December, with glowing lights across the top and a candy-cane progress bar. Add songs from YouTube or SoundCloud links, make playlists from your own files, and playlists remember their sort. -->
+<!-- image: release/1.7.0.png -->
+
+![Pulse 1.7.0 with the Christmas theme](https://raw.githubusercontent.com/mercy123xz/Pulse/main/assets/release/1.7.0.png)
+
+**New**
+- **Christmas theme**, all of December: red and pine green, a light version, a string of glowing lights across the top of the window, and a candy-cane progress bar with an ornament that marks your place in the song. Pick it in Settings → Themes. With Gaming mode or Reduce motion on, the lights stay lit and still.
+- **Add custom song** on a playlist or Liked Songs: paste a YouTube or SoundCloud link. Pulse fills in the title, artist, length and cover, and you can change them before you add it.
+- **Create playlist** in Local Files. It uses the songs you selected, or what the page shows if you selected none.
+- Playlists remember how you sorted them (for example Recently added), also after a restart. Liked Songs and Local Files remember theirs too.
+
+**Fixes**
+- A song that stopped partway through now carries on. If its link breaks, Pulse gets a new one and plays again within about 5 seconds.
+- Clicking lyric lines quickly no longer freezes Pulse.
+- After going to another page, Shift-click no longer selects rows from the page you left.
+- Media keys and the Windows now-playing card control Pulse.
+- Covers use less memory: Pulse loads each one at the size it's shown.
+
 ## Pulse 1.6.1
 <!-- x: skip -->
 

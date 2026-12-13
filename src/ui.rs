@@ -32,6 +32,9 @@ pub fn draw(app: &mut App, ui: &mut Ui) {
     let player_fill = pt.player_bar.fill.unwrap_or(pal().player);
     let compact = lay.sidebar == crate::theme::SidebarStyle::Icons;
     let sidebar_fill = pt.sidebar.fill.unwrap_or(pal().sidebar);
+    if lay.lights {
+        egui::Panel::top("lights").exact_size(LIGHTS_HEIGHT).frame(Frame::new().fill(sidebar_fill)).show_separator_line(false).show(ui, lights_strip);
+    }
     let player = egui::Panel::bottom("player")
         .exact_size(88.0)
         .frame(Frame::new().fill(player_fill).inner_margin(Margin::symmetric(pt.player_bar.padding.unwrap_or(16.0) as i8, 0)))
@@ -2050,8 +2053,12 @@ fn pretty_date(d: &str) -> String {
     }
 }
 
+/// The salt Liked Songs, Recently Played, Local Files and every playlist share: they are
+/// all drawn by `local_collection`, and only one of them is on screen at a time.
+const LOCAL_TABLE: &str = "local";
+
 fn clear_changed_list_selection(before: &crate::app::ListView, after: &crate::app::ListView, selection: &mut (String, std::collections::HashSet<usize>, Option<usize>)) {
-    if selection.0 == "local" && (before.sort != after.sort || before.search != after.search || before.genre != after.genre) {
+    if selection.0 == LOCAL_TABLE && (before.sort != after.sort || before.search != after.search || before.genre != after.genre) {
         selection.1.clear();
         selection.2 = None;
     }
@@ -2136,6 +2143,7 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
     if let Some(i) = playlist {
         online::publish_row(app, ui, i);
     }
+    page_actions(app, ui, playlist, tracks);
     if tracks.is_empty() {
         let body = match (&app.route, playlist) {
             (Route::Liked, _) => "Tap the heart on any song to save it here.",
@@ -2196,7 +2204,7 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
     cx.removable = playlist.is_some();
     cx.added = added.as_ref();
     let mut ev = vec![];
-    track_table(ui, "local", &view, &cx, &mut ev);
+    track_table(ui, LOCAL_TABLE, &view, &cx, &mut ev);
     // Rows are numbered by what's on screen; removing goes by the song itself.
     let mut rest = vec![];
     for e in ev {
@@ -2210,6 +2218,49 @@ fn local_collection(app: &mut App, ui: &mut Ui, title: &str, sub: &str, glyph: &
         }
     }
     app.handle_events(rest, &view, &ctx);
+}
+
+/// The buttons under a list's title: adding a custom song to this list, and (on Local
+/// Files) starting a playlist from it. Drawn above the empty state too, so an empty
+/// Liked Songs page can still take its first custom song.
+fn page_actions(app: &mut App, ui: &mut Ui, playlist: Option<usize>, tracks: &[Track]) {
+    use crate::app::CustomTarget;
+    let target = match (&app.route, playlist) {
+        (_, Some(i)) => Some(CustomTarget::Playlist(i)),
+        (Route::Liked, _) => Some(CustomTarget::Liked),
+        _ => None,
+    };
+    let from_local = app.route == Route::LocalFiles && !tracks.is_empty();
+    if target.is_none() && !from_local {
+        return;
+    }
+    ui.horizontal(|ui| {
+        if let Some(t) = target
+            && ghost_button(ui, icon::PLUS, "Add custom song").clicked()
+        {
+            app.open_add_custom(t);
+        }
+        if from_local && ghost_button(ui, icon::PLAYLIST, "Create playlist").clicked() {
+            // Worked out on the click, not every frame.
+            let view = crate::app::apply_view(tracks, &app.list_view, None, &app.saved.album_genres);
+            let picked = chosen_tracks(app, &view);
+            app.new_playlist = Some((String::new(), picked));
+        }
+    });
+    ui.add_space(6.0);
+}
+
+/// What "Create playlist" starts with: the rows you picked, or everything the page shows.
+fn chosen_tracks(app: &App, view: &[Track]) -> Vec<Track> {
+    let (list, rows, _) = &app.selection;
+    if list == LOCAL_TABLE {
+        let mut picked: Vec<usize> = rows.iter().copied().filter(|i| *i < view.len()).collect();
+        picked.sort_unstable();
+        if !picked.is_empty() {
+            return picked.into_iter().filter_map(|i| view.get(i).cloned()).collect();
+        }
+    }
+    view.to_vec()
 }
 
 /// Asks for a picture (Windows file dialog) and makes it the playlist cover.
@@ -2292,7 +2343,7 @@ fn list_toolbar(app: &mut App, ui: &mut Ui, tracks: &[Track], playlist: Option<u
                 for s in crate::app::SortBy::ALL {
                     let check = if s == sort { icon::CHECK } else { "" };
                     if menu_item(ui, check, s.label()) {
-                        app.list_view.sort = s;
+                        app.set_sort(s);
                     }
                 }
             });
@@ -2632,6 +2683,9 @@ fn player_bar(app: &mut App, ui: &mut Ui) {
         if tung_theme(app) && app.current.is_some() {
             tung_runner(ui, resp.rect, shown, app.is_playing());
         }
+        if layout().lights && app.current.is_some() {
+            lights_progress(ui, &resp, shown);
+        }
         if let Some(v) = val {
             app.seek_preview = Some(v);
         }
@@ -2867,6 +2921,174 @@ fn wood_grain(ui: &Ui, rect: Rect, tint: Color32, scale: f32, v_offset: f32) {
     ui.painter().image(tex.id(), rect, uv, tint);
 }
 
+/// The bulbs' glass, for themes with `lights` on: red, green, blue.
+const LIGHTS: [Color32; 3] = [Color32::from_rgb(255, 74, 62), Color32::from_rgb(64, 214, 112), Color32::from_rgb(74, 134, 255)];
+/// How tall the string of lights is.
+const LIGHTS_HEIGHT: f32 = 26.0;
+
+/// A string of lights across the top of the window: a green wire hanging in swags between
+/// sockets, glass bulbs tilted a little either way, each with a soft glow. About one bulb in
+/// four is dimmed, picked again about once a second, so it redraws then and not every frame;
+/// with reduce motion, Gaming or Ultra-low every bulb stays lit and nothing moves.
+fn lights_strip(ui: &mut Ui) {
+    const GAP: f32 = 24.0;
+    const STEP: f64 = 0.9;
+    const WIRE: Color32 = Color32::from_rgb(0x1e, 0x3a, 0x2a);
+    const SOCKET: Color32 = Color32::from_rgb(0x24, 0x36, 0x2c);
+    let rect = ui.max_rect();
+    let step = (!crate::theme::reduce_motion()).then(|| {
+        let t = ui.input(|i| i.time);
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(STEP - t % STEP));
+        (t / STEP) as u64
+    });
+    let y = rect.top() + 4.0;
+    let xs: Vec<f32> = (0..=(rect.width() / GAP).ceil() as usize).map(|i| rect.left() + GAP * (i as f32 + 0.5)).collect();
+    let lit = |i: usize| step.is_none_or(|s| !twinkle_off(i, s));
+    let tilt = |i: usize| if i.is_multiple_of(2) { -0.157 } else { 0.157 };
+    // A layer above the panels, so the glow can spill a little onto the top bar.
+    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("christmas-lights")));
+
+    let mut glows = egui::Mesh::default();
+    for (i, &x) in xs.iter().enumerate() {
+        if lit(i) {
+            glow(&mut glows, bulb_point(pos2(x, y), tilt(i), 0.0, 12.0), 13.0, LIGHTS[i % 3], 0.42);
+        }
+    }
+    p.add(glows);
+
+    let mut wire = vec![];
+    for &x in &xs {
+        let (a, b) = (vec2(x - GAP, y), vec2(x, y));
+        let sag = vec2(0.0, 4.5);
+        wire.extend((0..=8).map(|k| pos2_of(cubic(a, a + vec2(GAP * 0.3, 0.0) + sag, b - vec2(GAP * 0.3, 0.0) + sag, b, k as f32 / 8.0))));
+    }
+    p.add(egui::Shape::line(wire, Stroke::new(1.4, WIRE)));
+
+    let outline = bulb_outline();
+    for (i, &x) in xs.iter().enumerate() {
+        let (top, turn, on) = (pos2(x, y), tilt(i), lit(i));
+        let pt = |px: f32, py: f32| bulb_point(top, turn, px, py);
+        let quad = |x0: f32, x1: f32| vec![pt(x0, 0.0), pt(x1, 0.0), pt(x1, 4.6), pt(x0, 4.6)];
+        p.add(egui::Shape::convex_polygon(quad(-2.2, 2.2), SOCKET, Stroke::NONE));
+        p.add(egui::Shape::convex_polygon(quad(-2.2, -1.0), Color32::from_white_alpha(26), Stroke::NONE));
+        let c = LIGHTS[i % 3];
+        let glass = if on { c } else { Color32::from_rgb((c.r() as f32 * 0.42) as u8, (c.g() as f32 * 0.42) as u8, (c.b() as f32 * 0.42) as u8) };
+        p.add(egui::Shape::convex_polygon(outline.iter().map(|v| pt(v.x, v.y)).collect(), glass, Stroke::NONE));
+        if on {
+            // The lit filament shows through the glass.
+            let mut core = egui::Mesh::default();
+            glow(&mut core, pt(0.0, 12.5), 4.0, Color32::WHITE, 0.55);
+            p.add(core);
+        }
+        let shine = (0..10).map(|k| k as f32 / 10.0 * std::f32::consts::TAU).map(|t| pt(-1.5 + 0.72 * t.cos(), 9.3 + 1.62 * t.sin())).collect();
+        p.add(egui::Shape::convex_polygon(shine, Color32::from_white_alpha(if on { 140 } else { 51 }), Stroke::NONE));
+    }
+}
+
+/// Whether bulb `i` is dimmed in twinkle step `step`: about one in four, scattered.
+fn twinkle_off(i: usize, step: u64) -> bool {
+    // A small integer hash (splitmix64): looks random, the same answer every frame of a step.
+    let mut x = (i as u64).wrapping_add(step.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (x ^ (x >> 31)).is_multiple_of(4)
+}
+
+/// A point of a bulb that hangs from its socket at `top`, turned by `tilt` radians.
+fn bulb_point(top: egui::Pos2, tilt: f32, x: f32, y: f32) -> egui::Pos2 {
+    let (s, c) = tilt.sin_cos();
+    top + vec2(x * c - y * s, x * s + y * c)
+}
+
+/// A C7 bulb's outline, from its neck at the socket down to its round tip (0, 17.6).
+fn bulb_outline() -> Vec<Vec2> {
+    let curves = [
+        [vec2(-1.7, 4.4), vec2(-1.9, 7.5), vec2(-3.8, 9.2), vec2(-3.8, 12.0)],
+        [vec2(-3.8, 12.0), vec2(-3.8, 15.6), vec2(-1.6, 17.6), vec2(0.0, 17.6)],
+        [vec2(0.0, 17.6), vec2(1.6, 17.6), vec2(3.8, 15.6), vec2(3.8, 12.0)],
+        [vec2(3.8, 12.0), vec2(3.8, 9.2), vec2(1.9, 7.5), vec2(1.7, 4.4)],
+    ];
+    curves.iter().flat_map(|[a, b, c, d]| (0..6).map(move |k| cubic(*a, *b, *c, *d, k as f32 / 6.0))).collect()
+}
+
+fn cubic(a: Vec2, b: Vec2, c: Vec2, d: Vec2, t: f32) -> Vec2 {
+    let u = 1.0 - t;
+    a * (u * u * u) + b * (3.0 * u * u * t) + c * (3.0 * u * t * t) + d * (t * t * t)
+}
+
+fn pos2_of(v: Vec2) -> egui::Pos2 {
+    pos2(v.x, v.y)
+}
+
+/// A soft round glow: brightest in the middle, gone at `radius`.
+fn glow(mesh: &mut egui::Mesh, at: egui::Pos2, radius: f32, color: Color32, alpha: f32) {
+    rings(mesh, &[(at, 0.0, color.gamma_multiply(alpha)), (at, radius * 0.45, color.gamma_multiply(alpha * 0.35)), (at, radius, Color32::TRANSPARENT)]);
+}
+
+/// Fills nested circles with colors that blend from one to the next. The first is the middle
+/// point; each one after is a ring (center, radius, color), so the centers can drift, which
+/// puts the bright spot of a shiny ball off to one side.
+fn rings(mesh: &mut egui::Mesh, rings: &[(egui::Pos2, f32, Color32)]) {
+    const SEGS: u32 = 24;
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(rings[0].0, rings[0].2);
+    for &(c, r, col) in &rings[1..] {
+        for s in 0..SEGS {
+            let a = s as f32 / SEGS as f32 * std::f32::consts::TAU;
+            mesh.colored_vertex(c + r * vec2(a.cos(), a.sin()), col);
+        }
+    }
+    for s in 0..SEGS {
+        mesh.add_triangle(base, base + 1 + s, base + 1 + (s + 1) % SEGS);
+    }
+    for k in 1..rings.len() as u32 - 1 {
+        let (inner, outer) = (base + 1 + (k - 1) * SEGS, base + 1 + k * SEGS);
+        for s in 0..SEGS {
+            let n = (s + 1) % SEGS;
+            mesh.add_triangle(inner + s, outer + s, outer + n);
+            mesh.add_triangle(inner + s, outer + n, inner + n);
+        }
+    }
+}
+
+/// The played part of the progress bar as a candy cane, with an ornament where the song is.
+/// The stripes belong to places on the bar, so they don't move and cost no redraws.
+fn lights_progress(ui: &Ui, resp: &egui::Response, at: f32) {
+    const RED: Color32 = Color32::from_rgb(214, 40, 40);
+    const WHITE: Color32 = Color32::from_rgb(247, 242, 235);
+    let (track, hot) = slider_track(resp);
+    let end = track.left() + track.width() * at.clamp(0.0, 1.0);
+    let (h, p) = (track.height(), ui.painter());
+    p.rect_filled(Rect::from_min_max(track.min, pos2(end, track.bottom())), CornerRadius::same(3), WHITE);
+    // The stripes stop short of the round ends, which stay white.
+    let inner = Rect::from_min_max(pos2(track.left() + h / 2.0, track.top()), pos2(end - h / 2.0, track.bottom()));
+    let stripes = p.with_clip_rect(inner.intersect(p.clip_rect()));
+    let mut x = track.left() - h;
+    while x < end {
+        let pts = vec![pos2(x, track.bottom()), pos2(x + 3.4, track.bottom()), pos2(x + 3.4 + h, track.top()), pos2(x + h, track.top())];
+        stripes.add(egui::Shape::convex_polygon(pts, RED, Stroke::NONE));
+        x += 6.5;
+    }
+    ornament(p, pos2(end, track.center().y), if hot { 7.0 } else { 6.0 });
+}
+
+/// A red Christmas ornament with a gold cap and a shine, centered at `c`.
+fn ornament(p: &egui::Painter, c: egui::Pos2, r: f32) {
+    let mut m = egui::Mesh::default();
+    glow(&mut m, c, r * 1.8, Color32::from_rgb(255, 70, 60), 0.25);
+    p.add(m);
+    // A smooth edge first; the shaded ball sits just inside it.
+    p.circle_filled(c, r, Color32::from_rgb(115, 8, 13));
+    let focus = c + vec2(-0.27, -0.3) * r;
+    let mut ball = egui::Mesh::default();
+    rings(&mut ball, &[(focus, 0.0, Color32::from_rgb(255, 140, 128)), (focus.lerp(c, 0.55), r * 0.55, Color32::from_rgb(214, 31, 31)), (c, r - 0.6, Color32::from_rgb(115, 8, 13))]);
+    p.add(ball);
+    let mut shine = egui::Mesh::default();
+    glow(&mut shine, c + vec2(-0.3, -0.36) * r, r * 0.55, Color32::WHITE, 0.9);
+    p.add(shine);
+    p.rect_filled(Rect::from_center_size(c - vec2(0.0, r + 0.9), vec2(r * 0.6, r * 0.43)), CornerRadius::same(1), Color32::from_rgb(219, 178, 82));
+}
+
 fn tung_theme(app: &App) -> bool {
     app.saved.settings.theme == crate::themes::SECRET_THEME
 }
@@ -2991,6 +3213,7 @@ fn dialogs(app: &mut App, ctx: &egui::Context) {
     restore_dialog(app, ctx);
     credits_dialog(app, ctx);
     choose_dialog(app, ctx);
+    add_custom_dialog(app, ctx);
     import_review_dialog(app, ctx);
     import_dialog(app, ctx);
     online::account_dialog(app, ctx);
@@ -3296,8 +3519,10 @@ fn import_review_dialog(app: &mut App, ctx: &egui::Context) {
 
 /// The "Choose version" window: search YouTube and pick the exact video a song plays.
 fn choose_dialog(app: &mut App, ctx: &egui::Context) {
+    let previewing = app.preview.as_ref().map(|p| p.video.clone());
     let Some(c) = &mut app.choose else { return };
     let (mut close, mut search, mut pick, mut reset) = (false, false, None, false);
+    let mut preview: Option<(String, Option<f64>)> = None;
     let modal = egui::Modal::new(egui::Id::new("choose-version")).show(ctx, |ui| {
         ui.set_width(460.0);
         ui.label(RichText::new("Choose version").font(heavy(18.0)).color(pal().text));
@@ -3326,8 +3551,19 @@ fn choose_dialog(app: &mut App, ctx: &egui::Context) {
                     for e in list {
                         let picked = c.chosen.as_deref() == Some(e.id.as_str());
                         ui.horizontal(|ui| {
+                            // The video's picture, with a button to hear a short part of it.
+                            let (art, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+                            artwork(ui, art, Some(&format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", e.id)), CornerRadius::same(6));
+                            let on = previewing.as_deref() == Some(e.id.as_str());
+                            if on || resp.hovered() {
+                                ui.painter().rect_filled(art, CornerRadius::same(6), Color32::from_black_alpha(140));
+                                paint_icon(ui.painter(), art.center(), if on { icon::STOP } else { icon::PLAY }, filled_icon(20.0), Color32::WHITE);
+                            }
+                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr(if on { "Stop preview" } else { "Play a short preview" })).clicked() {
+                                preview = Some((e.id.clone(), e.duration));
+                            }
                             ui.vertical(|ui| {
-                                ui.set_width(330.0);
+                                ui.set_width(270.0);
                                 ui.label(RichText::new(&e.title).font(med(14.0)).color(pal().text));
                                 let mut info = vec![e.channel.clone().or_else(|| e.uploader.clone()).unwrap_or_default()];
                                 if let Some(d) = e.duration {
@@ -3363,14 +3599,83 @@ fn choose_dialog(app: &mut App, ctx: &egui::Context) {
             });
         });
     });
+    if let Some((video, length)) = preview {
+        app.toggle_preview(&video, length, ctx);
+    }
     if search {
+        app.stop_preview();
         app.search_choices(ctx);
     } else if let Some(v) = pick {
+        app.stop_preview();
         app.use_version(Some(v), ctx);
     } else if reset {
+        app.stop_preview();
         app.use_version(None, ctx);
     } else if close || modal.should_close() {
+        app.stop_preview();
         app.choose = None;
+    }
+}
+
+/// The "Add custom song" window: paste a YouTube or SoundCloud link, check what was found, add it.
+fn add_custom_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some(a) = &mut app.add_custom else { return };
+    let (mut close, mut read, mut add) = (false, false, false);
+    let modal = egui::Modal::new(egui::Id::new("add-custom")).show(ctx, |ui| {
+        ui.set_width(420.0);
+        ui.label(RichText::new(tr("Add custom song")).font(heavy(18.0)).color(pal().text));
+        ui.label(RichText::new(tr("Paste a YouTube or SoundCloud link, like an unreleased song.")).font(regular(12.5)).color(pal().text_muted));
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let field = ui.add(egui::TextEdit::singleline(&mut a.link).desired_width(330.0).hint_text("https://…"));
+            if !field.has_focus() && a.link.is_empty() && a.found.is_none() && !a.busy {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.add_enabled(!a.busy && !a.link.trim().is_empty(), egui::Button::new(tr("Find"))).clicked() || (enter && !a.busy) {
+                read = true;
+            }
+        });
+        ui.add_space(8.0);
+        if a.busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new(tr("Reading the link…")).font(regular(13.0)).color(pal().text_muted));
+            });
+        }
+        if let Some(e) = &a.error {
+            ui.label(RichText::new(tr(e)).font(regular(13.0)).color(pal().text_muted));
+        }
+        if let Some(t) = &a.found {
+            ui.horizontal(|ui| {
+                let (art, _) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::hover());
+                artwork(ui, art, t.art_small(), CornerRadius::same(8));
+                ui.vertical(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut a.title).desired_width(320.0).hint_text(tr("Title")));
+                    ui.add(egui::TextEdit::singleline(&mut a.artist).desired_width(320.0).hint_text(tr("Artist")));
+                    if t.duration > 0 {
+                        ui.label(RichText::new(crate::widgets::fmt_duration(t.duration)).font(regular(12.0)).color(pal().text_muted));
+                    }
+                });
+            });
+        }
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let label = if a.target == crate::app::CustomTarget::Liked { "Save to Liked Songs" } else { "Add to playlist" };
+            if ui.add_enabled(a.found.is_some() && !a.title.trim().is_empty(), egui::Button::new(tr(label))).clicked() {
+                add = true;
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                close = true;
+            }
+        });
+    });
+    if add {
+        app.add_custom_song(ctx);
+    } else if read {
+        app.read_custom_link(ctx);
+    } else if close || modal.should_close() {
+        app.add_custom = None;
     }
 }
 

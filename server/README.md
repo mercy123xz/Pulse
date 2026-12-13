@@ -4,6 +4,18 @@ Accounts, public playlists and profiles for Pulse. It's a Cloudflare Worker with
 database, on Cloudflare's free plan. Password-reset codes are emailed from your Gmail through
 [EmailJS](https://www.emailjs.com) (free), or through Brevo or Resend.
 
+## Admin page (added 30 Nov 2026)
+
+`https://pulse-accounts.<you>.workers.dev/admin` is a page for you: search accounts, edit a bio or email, make someone a
+supporter, sign an account out everywhere, unlink Discord, remove a picture, **delete an account** (everything of theirs
+goes), review reported or hidden playlists, and edit the song and artist fixes. No database changes are needed.
+
+1. Worker → Settings → Variables and Secrets → add a **secret** named `ADMIN_TOKEN` (a long random string).
+2. Deploy the new [`worker.js`](worker.js), open `/admin` and paste the token. It's kept only until the tab closes.
+
+Without `ADMIN_TOKEN` the page doesn't exist (404). Wrong tokens are limited to 10 per 15 minutes per address, changes show in
+the Worker's logs, and password hashes are never sent to the page. To try it locally: `ADMIN_TOKEN=x node serve.mjs`.
+
 ## Upgrading a server set up before emails (do this before releasing the app that needs it)
 
 1. **Add the new column and table.** Open the `pulse-accounts` database's **Console**, paste all

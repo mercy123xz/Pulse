@@ -1,0 +1,132 @@
+/* December only: <html data-season="christmas"> is set in each page's <head> from the
+   visitor's own clock, so every rule here waits for it and the site is unchanged the rest
+   of the year. Colours are the app's Christmas theme (assets/themes/Christmas/color.ini). */
+
+html[data-season="christmas"] {
+  --accent: #c62828;
+  --accent-soft: #f28b82;
+  --pine: #5fd38d;
+  --snow: rgba(255, 255, 255, .9);
+}
+html[data-season="christmas"][data-theme="light"] {
+  --accent: #b3261e;
+  --accent-soft: #b3261e;
+  --pine: #1e6b40;
+  --snow: rgba(84, 110, 140, .6);
+}
+
+/* The purple that isn't a variable: hovers, logos, the intro and the help box. */
+html[data-season="christmas"] .btn-primary:hover, html[data-season="christmas"] .intro-enter:hover { background: #d63a3a; }
+html[data-season="christmas"][data-theme="light"] .btn-primary:hover { background: #c62f26; }
+/* The share pages' plain .btn darkens to purple on hover. */
+html[data-season="christmas"] .btn:not([class*="btn-"]):hover { background: #d63a3a; }
+html[data-season="christmas"] #g stop:first-child { stop-color: #ef5350; }
+html[data-season="christmas"] #g stop:last-child { stop-color: #c62828; }
+html[data-season="christmas"] svg rect[fill="#7c3aed"] { fill: #c62828; }
+html[data-season="christmas"] .avatar { background: linear-gradient(#ef5350, #c62828); }
+html[data-season="christmas"] .intro-name { color: #f6b7b0; }
+html[data-season="christmas"] .intro-wall { background: linear-gradient(135deg, #ef5350, #c62828 55%, #7f1414); }
+html[data-season="christmas"] .welcome-bars i { background: #ef5350; }
+html[data-season="christmas"] .intro-enter:focus-visible, html[data-season="christmas"] .intro-skip:focus-visible { outline-color: #f6b7b0; }
+html[data-season="christmas"] .ask-msg.me, html[data-season="christmas"] .ask-send { background: #c62828; }
+html[data-season="christmas"] .ask-msg h4, html[data-season="christmas"] .ask-wait, html[data-season="christmas"] .ask-more button { color: #f6b7b0; }
+/* Pine green marks what's playing, as in the app. */
+html[data-season="christmas"] .playing .eq i { background: var(--pine); }
+
+/* ---------- The string of lights under the floating menu ---------- */
+.lights { z-index: 1; position: absolute; left: 30px; right: 30px; top: calc(100% - 4px); height: 30px; pointer-events: none; overflow: visible; }
+.lights svg { display: block; width: 100%; height: 100%; overflow: visible; }
+:is(.lights, [data-lights]) .wire { fill: none; stroke: #1e3a2a; stroke-width: 1.4; }
+[data-theme="light"] :is(.lights, [data-lights]) .wire { stroke: #2f5a41; }
+:is(.lights, [data-lights]) .socket { fill: #24362c; }
+:is(.lights, [data-lights]) .glass { fill: var(--c); transition: fill .6s ease; }
+:is(.lights, [data-lights]) .glow, .lights .core { transition: opacity .6s ease; }
+:is(.lights, [data-lights]) .shine { fill: #fff; opacity: .55; transition: opacity .6s ease; }
+:is(.lights, [data-lights]) .off .glass { fill: var(--d); }
+:is(.lights, [data-lights]) .off .glow, .lights .off .core { opacity: 0; }
+:is(.lights, [data-lights]) .off .shine { opacity: .2; }
+/* Light mode: the glow would read as a smudge on white, so it's fainter. */
+[data-theme="light"] :is(.lights, [data-lights]) .glow { opacity: .55; }
+[data-theme="light"] :is(.lights, [data-lights]) .off .glow { opacity: 0; }
+.lights { animation: lights-in .9s cubic-bezier(.16, 1, .3, 1) both; }
+@keyframes lights-in { from { opacity: 0; transform: translateY(-6px); } }
+
+/* The phone menu opens over the lights. */
+html[data-season="christmas"] .menu-panel { z-index: 2; }
+
+/* ---------- Snow in the hero ---------- */
+.snow { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+.hero > .wrap { position: relative; z-index: 1; }
+
+/* ---------- Home: the Christmas theme section (index.html hides it outside December) ---------- */
+.xmas-grid { display: grid; gap: clamp(2.5rem, 5vw, 4.5rem); align-items: center; }
+.xmas-grid > * { min-width: 0; }
+@media (min-width: 980px) { .xmas-grid { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } }
+.xmas-copy .lede-x b { color: var(--text); font-weight: 600; }
+.xmas-copy .cta { margin-top: 1.8rem; }
+.xmas-copy .note { margin: 1rem 0 0; max-width: 30rem; }
+
+/* A small copy of the app in its Christmas theme: Night when the site is dark, Snow when light. */
+.xa { --m: #0c0f0e; --s: #101413; --k: #161b19; --h: #1c2321; --b: #2c3633; --t: #eef1ef; --u: #9aa6a1; --f: #86928d; --r: #c62828; --g: #5fd38d;
+  position: relative; margin: 0; display: grid; grid-template-rows: 26px 34px 1fr auto; border-radius: 16px; overflow: hidden; border: 1px solid var(--b);
+  background: var(--m); color: var(--t); font-size: 13px; line-height: 1.35; box-shadow: 0 50px 120px -50px rgba(0, 0, 0, .75); }
+[data-theme="light"] .xa { --m: #f7f5f0; --s: #f0ede6; --k: #fff; --h: #e9e5dc; --b: #d3ccbe; --t: #151716; --u: #4f544f; --f: #5f645f; --r: #b3261e; --g: #1e6b40;
+  box-shadow: 0 50px 120px -50px rgba(60, 40, 20, .35); }
+.xa svg { flex: none; }
+.xa-lights { background: var(--s); overflow: visible; position: relative; z-index: 2; }
+.xa-title { display: flex; align-items: center; gap: .5rem; padding: 0 .9rem; background: var(--s); font-weight: 600; }
+.xa-title .dots { margin-left: auto; display: flex; gap: .9rem; color: var(--f); }
+.xa-body { display: grid; grid-template-columns: 172px 1fr; min-height: 240px; }
+.xa-side { background: var(--s); padding: .6rem .5rem; display: grid; align-content: start; gap: .1rem; border-right: 1px solid var(--b); }
+.xa-side span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: .55rem; padding: .42rem .55rem; border-radius: 8px; color: var(--u); }
+.xa-side span[aria-current] { background: var(--h); color: var(--t); }
+.xa-side small { padding: .7rem .55rem .25rem; font-size: 11px; color: var(--f); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.xa-main { padding: 1.1rem 1.2rem .6rem; }
+.xa-head { display: flex; align-items: center; gap: .9rem; margin-bottom: .9rem; }
+.xa-head h3 { margin: 0; font-size: 1.35rem; letter-spacing: -.01em; }
+.xa-head p { margin: .1rem 0 0; color: var(--u); }
+.xa-cover { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 10px; color: #fff; background: linear-gradient(145deg, #e53935, #8e1616 60%, #1e5a37); }
+.xa-cover.sm { width: 40px; height: 40px; border-radius: 6px; }
+.xa ol { list-style: none; margin: 0; padding: 0; }
+.xa li { display: grid; grid-template-columns: 1.6rem 1fr auto; align-items: center; gap: .6rem; padding: .45rem .5rem; border-radius: 8px; }
+.xa li .n { color: var(--f); text-align: center; font-variant-numeric: tabular-nums; }
+.xa li b { display: block; font-weight: 500; }
+.xa li small { color: var(--u); font-size: 12px; }
+.xa li time { color: var(--u); font-variant-numeric: tabular-nums; }
+.xa li.on { background: var(--h); }
+.xa li.on b { color: var(--g); }
+.xa .eq { display: inline-flex; gap: 2px; align-items: end; width: auto; height: 12px; opacity: 1; overflow: visible; margin: 0; }
+.xa .eq i { width: 2px; border-radius: 1px; background: var(--g); height: 40%; animation: xa-eq .9s ease-in-out infinite alternate; }
+.xa .eq i:nth-child(2) { animation-delay: -.3s; } .xa .eq i:nth-child(3) { animation-delay: -.6s; }
+.xa-paused .eq i { animation-play-state: paused; }
+@keyframes xa-eq { to { height: 100%; } }
+.xa-player { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 1rem; padding: .7rem .9rem; background: var(--s); border-top: 1px solid var(--b); }
+.xa-song { display: flex; align-items: center; gap: .65rem; min-width: 0; }
+.xa-song b { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.xa-song small { display: block; color: var(--u); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.xa-song > span:last-child { min-width: 0; }
+.xa-mid { display: grid; justify-items: center; gap: .35rem; width: min(42vw, 300px); }
+.xa-ctl { display: flex; align-items: center; gap: 1rem; color: var(--u); }
+.xa-play { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; border: 0; padding: 0; background: var(--t); color: var(--m); cursor: pointer; transition: transform .15s ease; }
+.xa-play:hover { transform: scale(1.06); }
+.xa-play:active { transform: scale(.96); }
+.xa-play:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 3px; }
+.xa-play .i-play, .xa-paused .xa-play .i-pause { display: none; }
+.xa-paused .xa-play .i-play { display: block; }
+.xa-time { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: .55rem; width: 100%; color: var(--f); font-size: 11px; font-variant-numeric: tabular-nums; }
+/* The candy cane: red stripes on white over the played part, an ornament where the song is. */
+.xa-bar { --p: 26%; position: relative; height: 6px; border-radius: 3px; background: var(--h); }
+.xa-bar::before { content: ""; position: absolute; inset: 0 auto 0 0; width: var(--p); border-radius: 3px;
+  background: repeating-linear-gradient(-45deg, #f7f2eb 0 2.4px, #d62828 2.4px 4.6px); transition: width 1s linear; }
+[data-theme="light"] .xa-bar::before { box-shadow: inset 0 0 0 1px rgba(120, 20, 20, .18); }
+.xa-orn { position: absolute; top: 50%; left: var(--p); width: 16px; height: 19px; transform: translate(-50%, -58%); transition: left 1s linear; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .35)); }
+.xa-wrap .xa-bar::before, .xa-wrap .xa-orn { transition: none; }
+.xa-right { justify-self: end; display: flex; align-items: center; gap: .9rem; color: var(--u); }
+@media (max-width: 620px) {
+  .xa-body { grid-template-columns: 1fr; min-height: 0; }
+  .xa-side, .xa-right { display: none; }
+  .xa-player { grid-template-columns: minmax(0, 1fr) auto; row-gap: .6rem; }
+  .xa-mid { display: contents; }
+  .xa-time { grid-column: 1 / -1; }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
