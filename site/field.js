@@ -1,5 +1,6 @@
 /* The sound field: thousands of thin vertical lines, an equalizer stretched into a landscape,
-   behind the hero. One WebGL pass per frame (each line is worked out in
+   behind the hero, filling the stage on its right where a
+   now-playing card floats; pressing play makes the lines follow the song. One WebGL pass per frame (each line is worked out in
    the fragment shader, nothing per line on the CPU), so it holds the screen's frame rate.
    The pointer swells the lines under it and sends ripples out; scrolling past the hero
    flattens it. It draws only while on screen, and a browser
@@ -11,19 +12,21 @@
   var still = { matches: false };
   var FRAG = [
     "precision mediump float;",
-    "uniform vec2 uRes; uniform float uTime, uDpr, uFlat, uAlpha, uBase, uScale, uQuietLeft;",
+    "uniform vec2 uRes; uniform float uTime, uDpr, uFlat, uAlpha, uBase, uScale, uX0;",
+    "uniform vec3 uBands;",
     "uniform vec2 uMouse; uniform vec3 uRip[4]; uniform vec3 uInk, uAccent;",
     "void main() {",
     "  vec2 p = gl_FragCoord.xy;",
     "  if (abs(p.y - uBase) > uScale + 2.0) discard;",
-    "  float gap = 6.0 * uDpr;",
+    "  float gap = 7.0 * uDpr;",
     "  float cx = (floor(p.x / gap) + 0.5) * gap;",
-    "  float line = 1.0 - smoothstep(0.45 * uDpr, 0.45 * uDpr + 1.0, abs(p.x - cx));",
+    "  float line = 1.0 - smoothstep(0.75 * uDpr, 0.75 * uDpr + 1.0, abs(p.x - cx));",
     "  if (line <= 0.0) discard;",
     "  float u = cx / uRes.x, t = uTime;",
     // The landscape: three slow waves, a little noise from a fourth.
     "  float a = 0.16 + 0.09 * sin(u * 5.0 + t * 0.32) + 0.06 * sin(u * 12.0 - t * 0.55) + 0.035 * sin(u * 31.0 + t * 1.05 + sin(t * 0.27) * 2.0);",
-    "  a *= mix(1.0 - uQuietLeft, 1.0, smoothstep(0.05, 0.55, u));",
+    "  a = a * (1.0 + uBands.x * 1.1) + uBands.y * 0.16 * (0.5 + 0.5 * sin(u * 18.0 - t * 5.0)) + uBands.z * 0.12 * sin(u * 61.0 + t * 9.0);",
+    "  float lx = (p.x - uX0) / max(uRes.x - uX0, 1.0);",
     "  float swell = 0.0;",
     "  if (uMouse.x >= 0.0) { float d = (cx - uMouse.x) / uRes.x; swell = 0.2 * exp(-d * d * 70.0); }",
     "  float rip = 0.0;",
@@ -37,7 +40,7 @@
     "  float dy = abs(p.y - uBase);",
     "  float body = 1.0 - smoothstep(h - uDpr, h + uDpr, dy);",
     "  float glow = mix(1.0, 0.18, clamp(dy / max(h, 1.0), 0.0, 1.0));",
-    "  float edge = smoothstep(0.0, 0.08, u) * smoothstep(1.0, 0.92, u);",
+    "  float edge = smoothstep(0.0, 0.12, lx) * smoothstep(1.0, 0.94, lx);",
     "  float al = line * body * glow * edge * uAlpha;",
     "  float core = 1.0 - clamp(dy / max(h, 1.0), 0.0, 1.0);",
     "  vec3 c = mix(uInk, uAccent, clamp(0.45 * core * core + swell * 3.5 + rip * 5.0, 0.0, 0.9));",
@@ -82,7 +85,7 @@
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     var U = {};
-    ["uRes", "uTime", "uDpr", "uFlat", "uAlpha", "uBase", "uScale", "uQuietLeft", "uMouse", "uRip", "uInk", "uAccent"].forEach(function (n) { U[n] = gl.getUniformLocation(prog, n); });
+    ["uRes", "uTime", "uDpr", "uFlat", "uAlpha", "uBase", "uScale", "uX0", "uBands", "uMouse", "uRip", "uInk", "uAccent"].forEach(function (n) { U[n] = gl.getUniformLocation(prog, n); });
 
     var dpr = 1, W = 0, H = 0, mouse = [-1, -1], rips = [0, 0, -9, 0, 0, -9, 0, 0, -9, 0, 0, -9], ri = 0, lastRip = 0;
     var start = performance.now(), visible = true, raf = 0;
@@ -103,10 +106,11 @@
       gl.uniform1f(U.uDpr, dpr);
       // The horizon runs through the middle of the free band between two parts of the
       // host, and the lines never grow past it, so no text has lines behind it.
-      var r = host.getBoundingClientRect(), a = opts.above.getBoundingClientRect(), b = opts.below.getBoundingClientRect();
-      var gap = Math.max(b.top - a.bottom, 40);
-      gl.uniform1f(U.uBase, (r.bottom - (a.bottom + gap / 2)) * dpr);
-      gl.uniform1f(U.uScale, gap / 2 * 0.92 * dpr);
+      var r = host.getBoundingClientRect(), st = opts.stage.getBoundingClientRect();
+      gl.uniform1f(U.uBase, (r.bottom - (st.top + st.height / 2)) * dpr);
+      gl.uniform1f(U.uScale, st.height / 2 * 0.95 * dpr);
+      // The lines start where the stage starts, clear of the headline; stacked, they span the width.
+      gl.uniform1f(U.uX0, Math.max(0, st.left - r.left) * dpr);
       draw();
     };
     var flat = function () {
@@ -120,6 +124,7 @@
       gl.uniform1f(U.uFlat, flat());
       gl.uniform2fv(U.uMouse, mouse);
       gl.uniform3fv(U.uRip, rips);
+      gl.uniform3fv(U.uBands, opts.bands ? opts.bands() : [0, 0, 0]);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -132,7 +137,6 @@
     };
     var go = function () { if (!raf && visible && !still.matches) raf = requestAnimationFrame(frame); else if (still.matches) draw(); };
 
-    gl.uniform1f(U.uQuietLeft, opts.quietLeft);
     size();
     colours();
     new MutationObserver(colours).observe(root, { attributes: true, attributeFilter: ["data-theme", "data-season"] });
@@ -156,6 +160,63 @@
   }
 
   var hero = document.querySelector(".hero");
-  var above = hero && hero.querySelector(".hero-ed"), below = hero && hero.querySelector(".facts");
-  if (above && below) field(hero, { above: above, below: below, quietLeft: 0.35, strength: 1, flatten: true });
+  // ------------------------------------------------------------------ Now playing
+  // The card's play button plays the song (the demo clip's sound track) and feeds the
+  // field three bands of it: bass, mids and highs, eased so the lines move smoothly.
+  var np = document.querySelector(".np"), level = [0, 0, 0];
+  var bands = function () { return level; };
+  if (np) {
+    var au = np.querySelector(".np-audio"), btn = np.querySelector(".np-play"), bar = np.querySelector(".np-bar");
+    var now = np.querySelector(".np-now"), len = np.querySelector(".np-len"), an = null, buf = null;
+    var mmss = function (x) { x = Math.floor(x || 0); return Math.floor(x / 60) + ":" + ("0" + (x % 60)).slice(-2); };
+    var listen = function () {
+      if (an) return;
+      try {
+        var ac = new (window.AudioContext || window.webkitAudioContext)();
+        var src = ac.createMediaElementSource(au);
+        an = ac.createAnalyser();
+        an.fftSize = 256;
+        src.connect(an); an.connect(ac.destination);
+        buf = new Uint8Array(an.frequencyBinCount);
+        if (ac.state === "suspended") ac.resume();
+      } catch (e) { an = null; }
+    };
+    bands = function () {
+      if (an && !au.paused) {
+        an.getByteFrequencyData(buf);
+        var avg = function (a, b) { var t = 0; for (var i = a; i < b; i++) t += buf[i]; return t / (b - a) / 255; };
+        var want = [avg(1, 6), avg(6, 30), avg(30, 90)];
+        for (var i = 0; i < 3; i++) level[i] += (want[i] - level[i]) * 0.25;
+      } else {
+        for (var k = 0; k < 3; k++) level[k] *= 0.9;
+      }
+      return level;
+    };
+    btn.addEventListener("click", function () {
+      if (au.paused) {
+        listen();
+        au.play().catch(function () {});
+        // Only one sound at a time: the demo videos go quiet.
+        document.querySelectorAll("video").forEach(function (v) { if (!v.muted) { v.muted = true; v.dispatchEvent(new Event("volumechange")); } });
+      } else au.pause();
+    });
+    var state = function () {
+      var on = !au.paused;
+      np.classList.toggle("on", on);
+      btn.setAttribute("aria-label", (on ? "Pause" : "Play") + " DETACHED by playonce?");
+    };
+    au.addEventListener("play", state);
+    au.addEventListener("pause", state);
+    au.addEventListener("loadedmetadata", function () { len.textContent = mmss(au.duration); });
+    au.addEventListener("timeupdate", function () {
+      var p = au.duration ? au.currentTime / au.duration * 100 : 0;
+      bar.style.setProperty("--p", p.toFixed(1) + "%");
+      bar.setAttribute("aria-valuenow", Math.round(p));
+      now.textContent = mmss(au.currentTime);
+    });
+    // A demo video turning its sound on pauses the song.
+    document.querySelectorAll("video").forEach(function (v) { v.addEventListener("volumechange", function () { if (!v.muted) au.pause(); }); });
+  }
+  var stage = hero && hero.querySelector(".hero-stage");
+  if (stage) field(hero, { stage: stage, strength: 1, flatten: true, bands: bands });
 })();

@@ -93,12 +93,12 @@
       W = hero.clientWidth; H = hero.clientHeight;
       cv.width = W * r; cv.height = H * r;
       ctx.setTransform(r, 0, 0, r, 0, 0);
-      var want = Math.round(Math.min(80, W / 20));
+      var want = Math.round(Math.min(48, W / 30));
       while (flakes.length < want) flakes.push(flake(true));
       flakes.length = want;
     };
     var flake = function (anywhere) {
-      return { x: Math.random() * W, y: anywhere ? Math.random() * H : -6, r: 1.4 + Math.random() * 2.4, v: 14 + Math.random() * 26, a: 0.35 + Math.random() * 0.5, p: Math.random() * 6.28 };
+      return { x: Math.random() * W, y: anywhere ? Math.random() * H : -6, r: 1.1 + Math.random() * 1.9, v: 14 + Math.random() * 26, a: 0.35 + Math.random() * 0.5, p: Math.random() * 6.28 };
     };
     var tick = function (t) {
       raf = 0;
