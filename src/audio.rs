@@ -174,6 +174,31 @@ struct StreamBuffer {
     changed: Condvar,
     /// How many readers are open. The download stops when the last one goes.
     readers: std::sync::atomic::AtomicUsize,
+    loading: Arc<Loading>,
+}
+
+/// How far a song has downloaded, shared by its download, its reader and the engine.
+#[derive(Default)]
+pub struct Loading {
+    /// From 0 to 1.
+    fraction: Mutex<f32>,
+    /// The engine has moved on from this song, so a reader waiting for more of it gives up.
+    abandoned: AtomicBool,
+}
+
+impl Loading {
+    fn at(fraction: f32) -> Arc<Self> {
+        Arc::new(Loading { fraction: Mutex::new(fraction), ..Default::default() })
+    }
+    fn fraction(&self) -> f32 {
+        *self.fraction.lock().unwrap()
+    }
+    fn set(&self, fraction: f32) {
+        *self.fraction.lock().unwrap() = fraction;
+    }
+    fn abandon(&self) {
+        self.abandoned.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The decoder's view of the buffer: a normal `Read + Seek` "file".
@@ -192,9 +217,14 @@ impl StreamReader {
 impl Read for StreamReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         let mut st = self.buf.state.lock().unwrap();
-        // Wait until the download has reached our read position (or finished).
+        // Wait until the download has reached our read position (or finished). This runs on
+        // the audio thread, so it checks often whether the engine has moved on: waiting for
+        // a song that's gone would hold up every other sound, and anything waiting on them.
         while (self.pos as usize) >= st.bytes.len() && !st.done && !st.cancelled {
-            st = self.buf.changed.wait(st).unwrap();
+            if self.buf.loading.abandoned.load(Ordering::SeqCst) {
+                return Ok(0);
+            }
+            st = self.buf.changed.wait_timeout(st, Duration::from_millis(100)).unwrap().0;
         }
         let start = self.pos as usize;
         if start >= st.bytes.len() {
@@ -247,12 +277,12 @@ impl Drop for StreamReader {
 /// Opens the audio and returns a decoder that can start playing right away while
 /// the rest of the file keeps downloading in the background.
 /// `still_wanted` returns false once the user has moved on to another song.
-fn open_streaming_decoder(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'static, buffered: Arc<Mutex<f32>>) -> Result<StreamDecoder, String> {
+fn open_streaming_decoder(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'static, buffered: Arc<Loading>) -> Result<StreamDecoder, String> {
     open_traced(src, still_wanted, buffered, "song")
 }
 
 /// `open_streaming_decoder`, with `label` ("song" or "next") on its playback-log lines.
-fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'static, buffered: Arc<Mutex<f32>>, label: &'static str) -> Result<StreamDecoder, String> {
+fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'static, buffered: Arc<Loading>, label: &'static str) -> Result<StreamDecoder, String> {
     let opened = std::time::Instant::now();
     if let Some(path) = src.url.strip_prefix("file://") {
         trace(&format!("{label}: from disk ({})", path.rsplit(['\\', '/']).next().unwrap_or(path)));
@@ -266,7 +296,7 @@ fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'sta
             st.total = Some(total);
             st.done = true;
         }
-        *buffered.lock().unwrap() = 1.0;
+        buffered.set(1.0);
         let inner = build_decoder(StreamReader::new(&buf), src.codec, Some(total), true)?;
         trace(&format!("{label}: read {} KB from disk and decoder ready in {} ms", total / 1024, opened.elapsed().as_millis()));
         return Ok(StreamDecoder::new(inner, None, src.duration).traced(label));
@@ -283,7 +313,7 @@ fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'sta
         return Err("cancelled".into());
     }
     let total = first.total.or(src.content_length);
-    let buf = Arc::new(StreamBuffer::default());
+    let buf = Arc::new(StreamBuffer { loading: buffered.clone(), ..Default::default() });
     buf.state.lock().unwrap().total = total;
 
     // Download thread: keeps filling the buffer. When the server sends pieces of the file
@@ -316,7 +346,7 @@ fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'sta
             if !st.cancelled {
                 st.total = Some(st.bytes.len() as u64);
             }
-            *buffered.lock().unwrap() = 1.0;
+            buffered.set(1.0);
             drop(st);
             buf.changed.notify_all();
             if let Some((path, bytes)) = copy {
@@ -469,7 +499,7 @@ fn sequential_download(
     mut body: Box<dyn Read + Send>,
     partial: bool,
     until: Option<u64>,
-    buffered: &Mutex<f32>,
+    buffered: &Loading,
     still: &dyn Fn() -> bool,
 ) {
     let mut chunk = vec![0u8; 64 * 1024];
@@ -488,7 +518,7 @@ fn sequential_download(
                 let mut st = buf.state.lock().unwrap();
                 st.bytes.extend_from_slice(&chunk[..n]);
                 if let Some(t) = st.total {
-                    *buffered.lock().unwrap() = st.bytes.len() as f32 / t.max(1) as f32;
+                    buffered.set(st.bytes.len() as f32 / t.max(1) as f32);
                 }
                 let have = st.bytes.len() as u64;
                 drop(st);
@@ -608,7 +638,7 @@ mod stale_loader_tests {
             shared: Arc::new(Mutex::new(Shared {
                 decks: vec![Arc::new(deck)], playing: None, queued: None, fading_out: None,
                 next: None, prepared: None, advanced: None, paused: false, volume: 1.0,
-                buffered: Arc::new(Mutex::new(0.0)), pending_seek: None, ctx: None,
+                buffered: Loading::at(0.0), pending_seek: None, ctx: None,
             })),
             effects: Arc::default(), generation: Arc::default(), next_generation: Arc::default(),
             load_state: Arc::new(Mutex::new((0, LoadState::Idle))), notice: Arc::default(), timing: Arc::default(),
@@ -715,7 +745,7 @@ impl ParallelPieces {
     }
 
     /// Adds the pieces to the buffer in order as they arrive; gives up on a piece after 4 tries.
-    fn finish(&mut self, buf: &StreamBuffer, buffered: &Mutex<f32>, total: u64, still: &dyn Fn() -> bool) {
+    fn finish(&mut self, buf: &StreamBuffer, buffered: &Loading, total: u64, still: &dyn Fn() -> bool) {
         let mut waiting: std::collections::HashMap<usize, Vec<u8>> = Default::default();
         let mut next = 0;
         while next < self.starts.len() {
@@ -729,7 +759,7 @@ impl ParallelPieces {
             if let Some(v) = waiting.remove(&next) {
                 let mut st = buf.state.lock().unwrap();
                 st.bytes.extend_from_slice(&v);
-                *buffered.lock().unwrap() = st.bytes.len() as f32 / total.max(1) as f32;
+                buffered.set(st.bytes.len() as f32 / total.max(1) as f32);
                 drop(st);
                 buf.changed.notify_all();
                 next += 1;
@@ -783,7 +813,7 @@ mod gapless_queue_tests {
                 decks: vec![Arc::new(deck)],
                 playing: Some(Playing { id: "current".into(), deck: 0, ctl: Arc::default(), duration: Duration::from_secs(1) }),
                 queued: None, fading_out: None, next: None, prepared: None, advanced: None,
-                paused: false, volume: 1.0, buffered: Arc::new(Mutex::new(0.5)), pending_seek: None, ctx: None,
+                paused: false, volume: 1.0, buffered: Loading::at(0.5), pending_seek: None, ctx: None,
             })),
             effects: Arc::default(), generation: Arc::default(), next_generation: Arc::default(),
             load_state: Arc::new(Mutex::new((0, LoadState::Ready))), notice: Arc::default(),
@@ -805,7 +835,7 @@ mod gapless_queue_tests {
         let buf = Arc::new(StreamBuffer::default());
         *buf.state.lock().unwrap() = BufState { bytes: wav, total: Some(total), done: true, cancelled: false };
         let decoder = build_decoder(StreamReader::new(&buf), Codec::Wav, Some(total), true).unwrap();
-        Prepared { id: id.into(), decoder: StreamDecoder::new(decoder, None, None), duration: Duration::from_secs(1), buffered: Arc::new(Mutex::new(1.0)) }
+        Prepared { id: id.into(), decoder: StreamDecoder::new(decoder, None, None), duration: Duration::from_secs(1), buffered: Loading::at(1.0) }
     }
 
     fn queue_gapless_test_song(engine: &AudioEngine, id: &str, sample: i16) {
@@ -931,7 +961,7 @@ struct Prepared {
     id: String,
     decoder: Dec,
     duration: Duration,
-    buffered: Arc<Mutex<f32>>,
+    buffered: Arc<Loading>,
 }
 
 /// What the app says will play next.
@@ -950,7 +980,7 @@ struct GaplessSlot {
 struct Queued {
     playing: Playing,
     slot: Arc<Mutex<GaplessSlot>>,
-    buffered: Arc<Mutex<f32>>,
+    buffered: Arc<Loading>,
 }
 
 struct GaplessSource {
@@ -1012,7 +1042,7 @@ struct Shared {
     advanced: Option<String>,
     paused: bool,
     volume: f32,
-    buffered: Arc<Mutex<f32>>,
+    buffered: Arc<Loading>,
     /// A jump to a part of the song that hasn't downloaded yet: made once it has.
     pending_seek: Option<Duration>,
     ctx: Option<egui::Context>,
@@ -1128,7 +1158,7 @@ impl AudioEngine {
                 advanced: None,
                 paused: false,
                 volume: 1.0,
-                buffered: Arc::new(Mutex::new(0.0)),
+                buffered: Loading::at(0.0),
                 pending_seek: None,
                 ctx: None,
             })),
@@ -1164,6 +1194,7 @@ impl AudioEngine {
         mark_pick();
         let prepared = {
             let mut sh = self.shared.lock().unwrap();
+            sh.buffered.abandon();
             for d in &sh.decks {
                 d.clear();
             }
@@ -1237,7 +1268,7 @@ impl AudioEngine {
                         let gen_counter = gen_counter.clone();
                         move || gen_counter.load(Ordering::SeqCst) == generation
                     };
-                    let buffered = Arc::new(Mutex::new(0.0));
+                    let buffered = Loading::at(0.0);
                     let decoder = match open_streaming_decoder(&src, still_wanted, buffered.clone()) {
                         Ok(d) => d,
                         Err(e) => return set_state(LoadState::Failed(e)),
@@ -1274,6 +1305,7 @@ impl AudioEngine {
                 } else {
                     sh.decks[deck].play();
                 }
+                sh.buffered.abandon();
                 sh.buffered = buffered;
                 sh.playing = Some(Playing { id, deck, ctl, duration });
             }
@@ -1347,7 +1379,7 @@ impl AudioEngine {
 
     pub fn buffered(&self) -> f32 {
         let b = self.shared.lock().unwrap().buffered.clone();
-        *b.lock().unwrap()
+        b.fraction()
     }
 
     pub fn play(&self) {
@@ -1379,6 +1411,7 @@ impl AudioEngine {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.next_generation.fetch_add(1, Ordering::SeqCst);
         let mut sh = self.shared.lock().unwrap();
+        sh.buffered.abandon();
         for d in &sh.decks {
             d.clear();
         }
@@ -1423,7 +1456,7 @@ impl AudioEngine {
         let mut sh = self.shared.lock().unwrap();
         let Some(p) = &sh.playing else { return };
         let (deck, duration) = (p.deck, p.duration);
-        let have = *sh.buffered.lock().unwrap();
+        let have = sh.buffered.fraction();
         if arrived(to, duration, have) {
             sh.pending_seek = None;
             let _ = sh.decks[deck].try_seek(to);
@@ -1476,6 +1509,7 @@ fn settle_gapless(sh: &mut Shared, cancel_pending: bool) {
     if started {
         sh.advanced = Some(q.playing.id.clone());
         sh.playing = Some(q.playing);
+        sh.buffered.abandon();
         sh.buffered = q.buffered;
         if let Some(ctx) = &sh.ctx { ctx.request_repaint(); }
     } else if !cancel_pending {
@@ -1502,7 +1536,7 @@ fn monitor_step(sh: &mut Shared, fx: &Effects, effects: &Arc<SharedEffects>, sha
     };
     // A jump that was waiting for its part of the song: make it once that part is here.
     if let Some(to) = sh.pending_seek {
-        let have = *sh.buffered.lock().unwrap();
+        let have = sh.buffered.fraction();
         if !arrived(to, p.duration, have) {
             return;
         }
@@ -1539,7 +1573,7 @@ fn monitor_step(sh: &mut Shared, fx: &Effects, effects: &Arc<SharedEffects>, sha
             if !still() {
                 return;
             }
-            let buffered = Arc::new(Mutex::new(0.0));
+            let buffered = Loading::at(0.0);
             let Ok(decoder) = open_traced(&src, still.clone(), buffered.clone(), "next") else { return };
             let mut sh = shared.lock().unwrap();
             if still() && sh.next.as_ref().is_some_and(|n| n.id == id) {
@@ -1580,6 +1614,7 @@ fn monitor_step(sh: &mut Shared, fx: &Effects, effects: &Arc<SharedEffects>, sha
             sh.decks[new_deck].play();
             cur_ctl.fade(1.0, 0.0, over);
             sh.fading_out = Some((cur_deck, cur_ctl));
+            sh.buffered.abandon();
             sh.buffered = pr.buffered;
             sh.advanced = Some(pr.id.clone());
             sh.playing = Some(Playing { id: pr.id, deck: new_deck, ctl, duration: pr.duration });
@@ -1708,7 +1743,7 @@ pub mod tests {
     pub fn measure_start(file: &str, codec: Codec, bytes_per_sec: usize, latency: Duration) -> Option<(Duration, Duration, Duration)> {
         let data = std::fs::read(file).ok()?;
         let url = shared_link_server(data, bytes_per_sec, latency);
-        let buffered = Arc::new(Mutex::new(0.0));
+        let buffered = Loading::at(0.0);
         let t0 = Instant::now();
         let mut dec = open_streaming_decoder(&source(url, codec), || true, buffered.clone()).expect("decoder");
         let opened = t0.elapsed();
@@ -1745,10 +1780,10 @@ pub mod tests {
         for file in ["/tmp/test_long.m4a"] {
             let data = std::fs::read(file).unwrap();
             let url = slow_server(data, 500_000, true);
-            let buffered = Arc::new(Mutex::new(0.0));
+            let buffered = Loading::at(0.0);
             let t0 = Instant::now();
             let dec = open_streaming_decoder(&source(url, Codec::Mp4), || true, buffered.clone()).expect("decoder");
-            while *buffered.lock().unwrap() < 1.0 {
+            while buffered.fraction() < 1.0 {
                 std::thread::sleep(Duration::from_millis(20));
             }
             println!("BENCH {file} per-connection 4 Mbit/s: whole song in {} ms", t0.elapsed().as_millis());
@@ -1791,23 +1826,23 @@ pub mod tests {
         };
         // ~250 KB/s, so a ~0.5–1.2 MB test file takes a few seconds to download.
         let url = slow_server(data, 250_000, ranges);
-        let buffered = Arc::new(Mutex::new(0.0));
+        let buffered = Loading::at(0.0);
         let t0 = Instant::now();
         let mut dec = open_streaming_decoder(&source(url, codec), || true, buffered.clone()).expect("decoder");
         let ready_after = t0.elapsed();
         let first: Vec<_> = (&mut dec).take(44_100 * 2).collect(); // 1 s of stereo audio
         assert_eq!(first.len(), 44_100 * 2, "decoded the first second");
         assert!(first.iter().any(|s| s.abs() > 0.05), "real audio, not silence");
-        println!("{file}: ready after {ready_after:?}, buffered {:.0}%", *buffered.lock().unwrap() * 100.0);
+        println!("{file}: ready after {ready_after:?}, buffered {:.0}%", buffered.fraction() * 100.0);
         // Every kind of song starts while it's still downloading.
-        assert!(*buffered.lock().unwrap() < 1.0, "playback starts before the download finishes");
+        assert!(buffered.fraction() < 1.0, "playback starts before the download finishes");
 
         // Jump to 20 s of 30 s: waits for that part to download, then carries on.
         dec.try_seek(Duration::from_secs(20)).expect("seek");
         let rest = dec.count();
         println!("{file}: samples after seeking to 20 s: {rest} (~{:.1} s)", rest as f32 / 88_200.0);
         assert!(rest > 88_200 * 8 && rest < 88_200 * 11, "about 10 s should remain");
-        assert!((*buffered.lock().unwrap() - 1.0).abs() < 1e-6, "download completed");
+        assert!((buffered.fraction() - 1.0).abs() < 1e-6, "download completed");
     }
 
     /// Going back in a song that's still arriving, then forward again, then back once it's all here.
@@ -1817,12 +1852,12 @@ pub mod tests {
             return;
         };
         let url = slow_server(data, 250_000, true);
-        let buffered = Arc::new(Mutex::new(0.0));
+        let buffered = Loading::at(0.0);
         let mut dec = open_streaming_decoder(&source(url, codec), || true, buffered.clone()).expect("decoder");
         let secs = |n: usize| n as f32 / 88_200.0;
         assert_eq!((&mut dec).take(88_200 * 3).count(), 88_200 * 3, "3 s play");
         dec.try_seek(Duration::from_secs(1)).expect("back while downloading");
-        assert!(*buffered.lock().unwrap() < 1.0, "still downloading when going back");
+        assert!(buffered.fraction() < 1.0, "still downloading when going back");
         assert_eq!((&mut dec).take(88_200 * 2).count(), 88_200 * 2, "plays on after going back");
         dec.try_seek(Duration::from_secs(25)).expect("forward");
         let n = (&mut dec).take(88_200).count();
@@ -1854,16 +1889,115 @@ pub mod tests {
         };
         let one_connection = data.len() as f32 / 500_000.0;
         let url = slow_server(data, 500_000, true);
-        let buffered = Arc::new(Mutex::new(0.0));
+        let buffered = Loading::at(0.0);
         let t0 = Instant::now();
         let dec = open_streaming_decoder(&source(url, Codec::Mp4), || true, buffered.clone()).expect("decoder");
         let ready = t0.elapsed().as_secs_f32();
         println!("ready after {ready:.1} s (one connection would need ~{one_connection:.1} s)");
         assert!(ready < 1.0, "starts on the first part, long before the download ends");
-        assert!(*buffered.lock().unwrap() < 0.6, "still downloading when it starts");
+        assert!(buffered.fraction() < 0.6, "still downloading when it starts");
         let samples = dec.count();
         let secs = samples as f32 / 88_200.0;
         assert!((secs - 240.0).abs() < 1.0, "whole song decoded in order: {secs:.1} s");
+    }
+
+    /// A WAV of `secs` seconds of 48 kHz stereo, made here so the tests need no files.
+    fn wav_of(secs: usize) -> Vec<u8> {
+        let data = secs * 48_000 * 4;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + data as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&192_000u32.to_le_bytes());
+        wav.extend_from_slice(b"\x04\0\x10\0data");
+        wav.extend_from_slice(&(data as u32).to_le_bytes());
+        wav.extend((0..data / 2).flat_map(|i| ((i % 2000) as i16 - 1000).to_le_bytes()));
+        wav
+    }
+
+    /// Serves `data` with ranges, but each of the first `stalls` requests stops at byte
+    /// `stall_at` and then keeps the connection open without sending anything, like the
+    /// YouTube link that got stuck at 0:54 in the bug report.
+    fn stalling_server(data: Vec<u8>, stall_at: usize, stalls: usize) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut s = stream.unwrap();
+                let (data, n) = (data.clone(), served.fetch_add(1, Ordering::SeqCst));
+                std::thread::spawn(move || {
+                    let mut req = [0u8; 4096];
+                    let got = std::io::Read::read(&mut s, &mut req).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&req[..got]).to_lowercase();
+                    let (a, b) = req
+                        .lines()
+                        .find_map(|l| l.strip_prefix("range: bytes="))
+                        .map(|r| {
+                            let (a, b) = r.trim().split_once('-').unwrap();
+                            (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap_or(data.len() - 1).min(data.len() - 1))
+                        })
+                        .unwrap_or((0, data.len() - 1));
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nContent-Range: bytes {a}-{b}/{}\r\nConnection: close\r\n\r\n",
+                        b - a + 1,
+                        data.len()
+                    );
+                    let end = if n < stalls { stall_at.clamp(a, b + 1) } else { b + 1 };
+                    if s.write_all(head.as_bytes()).is_err() || s.write_all(&data[a..end]).is_err() {
+                        return;
+                    }
+                    if end <= b {
+                        std::thread::sleep(Duration::from_secs(60)); // silent, connection open
+                    }
+                });
+            }
+        });
+        format!("http://{addr}/audio")
+    }
+
+    /// Runs `f` on its own thread; None if it hasn't finished within `limit` (it then
+    /// keeps running, but the test can fail instead of hanging).
+    fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        rx.recv_timeout(limit).ok()
+    }
+
+    /// A server that stops sending partway through, without closing the connection, no
+    /// longer leaves the song stuck: the quiet request is given up and resumed.
+    #[test]
+    fn a_download_that_goes_quiet_is_resumed() {
+        crate::net::IDLE_LIMIT_MS.store(1_000, Ordering::Relaxed);
+        let data = wav_of(8);
+        let url = stalling_server(data.clone(), 600 * 1024, 1);
+        let samples = within(Duration::from_secs(20), move || {
+            open_streaming_decoder(&source(url, Codec::Wav), || true, Loading::at(0.0)).expect("decoder").count()
+        });
+        let samples = samples.expect("the song played to the end instead of getting stuck");
+        let secs = samples as f32 / (out_rate().get() as f32 * 2.0);
+        assert!((secs - 8.0).abs() < 0.1, "every part of the song arrived, in order: {secs:.2} s");
+    }
+
+    /// While a stuck song waits for its download on the audio thread, moving on from it lets
+    /// that thread go at once (otherwise changing songs or jumping waited for it).
+    #[test]
+    fn a_stuck_song_lets_go_when_the_engine_moves_on() {
+        let url = stalling_server(wav_of(8), 300 * 1024, usize::MAX);
+        let loading = Loading::at(0.0);
+        let dec = open_streaming_decoder(&source(url, Codec::Wav), || true, loading.clone()).expect("decoder");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let n = dec.count();
+            let _ = tx.send(n);
+        });
+        // It plays what arrived, then waits for the rest, which never comes.
+        assert!(rx.recv_timeout(Duration::from_millis(1500)).is_err(), "still waiting for the download");
+        loading.abandon();
+        let played = rx.recv_timeout(Duration::from_millis(1000)).expect("the audio thread was let go");
+        assert!(played > 0 && (played as f32) < out_rate().get() as f32 * 2.0 * 8.0, "it stopped partway: {played} samples");
     }
 
     /// A song that has fully played through is kept, byte for byte, for next time.
@@ -1877,7 +2011,7 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut src = source(slow_server(data.clone(), 2_000_000, true), Codec::Mp4);
         src.keep_as = Some(dir.join("song.m4a"));
-        let dec = open_streaming_decoder(&src, || true, Arc::new(Mutex::new(0.0))).expect("decoder");
+        let dec = open_streaming_decoder(&src, || true, Loading::at(0.0)).expect("decoder");
         assert!(dec.count() > 88_200 * 25, "played to the end");
         let t0 = Instant::now();
         while !dir.join("song.m4a").is_file() && t0.elapsed() < Duration::from_secs(5) {
@@ -1888,7 +2022,7 @@ pub mod tests {
         // Skipped before it finished: nothing is kept.
         let mut src = source(slow_server(data, 100_000, true), Codec::Mp4);
         src.keep_as = Some(dir.join("skipped.m4a"));
-        let dec = open_streaming_decoder(&src, || true, Arc::new(Mutex::new(0.0))).expect("decoder");
+        let dec = open_streaming_decoder(&src, || true, Loading::at(0.0)).expect("decoder");
         drop(dec);
         std::thread::sleep(Duration::from_millis(400));
         assert!(!dir.join("skipped.m4a").exists());
@@ -2007,7 +2141,7 @@ mod prepared_download_tests {
                 decks: vec![Arc::new(deck), Arc::new(other_deck)],
                 playing: Some(Playing { id: "first".into(), deck: 0, ctl: Arc::default(), duration: Duration::from_secs(3) }),
                 queued: None, fading_out: None, next: None, prepared: None, advanced: None,
-                paused: false, volume: 1.0, buffered: Arc::new(Mutex::new(1.0)), pending_seek: None, ctx: None,
+                paused: false, volume: 1.0, buffered: Loading::at(1.0), pending_seek: None, ctx: None,
             })),
             effects: Arc::default(), generation: Arc::default(), next_generation: Arc::default(),
             load_state: Arc::new(Mutex::new((0, LoadState::Idle))), notice: Arc::default(),
