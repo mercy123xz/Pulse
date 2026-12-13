@@ -168,6 +168,8 @@
   if (np) {
     var au = np.querySelector(".np-audio"), btn = np.querySelector(".np-play"), bar = np.querySelector(".np-bar");
     var now = np.querySelector(".np-now"), len = np.querySelector(".np-len"), an = null, buf = null;
+    var VOLUME = 0.45;
+    au.volume = VOLUME;
     var mmss = function (x) { x = Math.floor(x || 0); return Math.floor(x / 60) + ":" + ("0" + (x % 60)).slice(-2); };
     var listen = function () {
       if (an) return;
@@ -176,7 +178,11 @@
         var src = ac.createMediaElementSource(au);
         an = ac.createAnalyser();
         an.fftSize = 256;
-        src.connect(an); an.connect(ac.destination);
+        // The song plays at 45%; the field listens before that, so it still moves fully.
+        var vol = ac.createGain();
+        vol.gain.value = VOLUME;
+        au.volume = 1;
+        src.connect(an); an.connect(vol); vol.connect(ac.destination);
         buf = new Uint8Array(an.frequencyBinCount);
         if (ac.state === "suspended") ac.resume();
       } catch (e) { an = null; }
