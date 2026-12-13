@@ -764,8 +764,41 @@ fn warm_one(
     }
     in_flight.lock().unwrap().insert(dl.clone());
     let ext = if src.codec == crate::audio::Codec::Mp3 { "mp3" } else { "m4a" };
-    keep_ahead(&src, &crate::audiocache::path_for(&t.id, ext));
+    if keep_ahead(&src, &crate::audiocache::path_for(&t.id, ext)) {
+        note_kept_ahead(&t.id);
+    }
     in_flight.lock().unwrap().remove(&dl);
+}
+
+/// Songs queued to download ahead this session: why, and when the download finished.
+/// Only for the log, to see how often a song downloaded ahead is played later.
+type AheadRecord = Mutex<HashMap<String, (&'static str, Option<Instant>)>>;
+
+fn ahead_record() -> &'static AheadRecord {
+    static M: std::sync::OnceLock<AheadRecord> = std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+fn note_ahead(ids: &[String], why: &'static str) {
+    let mut m = ahead_record().lock().unwrap();
+    for id in ids {
+        m.entry(id.clone()).or_insert((why, None)).0 = why;
+    }
+}
+
+fn note_kept_ahead(id: &str) {
+    if let Some(e) = ahead_record().lock().unwrap().get_mut(id) {
+        e.1 = Some(Instant::now());
+        crate::audio::trace(&format!("ahead: kept {id} on this PC ({})", e.0));
+    }
+}
+
+/// The log line for a song that plays from disk.
+fn disk_play_note(id: &str) -> String {
+    match ahead_record().lock().unwrap().get(id) {
+        Some((why, Some(at))) => format!("link: on this PC, downloaded ahead ({why}) {} s ago", at.elapsed().as_secs()),
+        _ => "link: on this PC (kept earlier: played before, downloaded, or downloaded ahead in an earlier session)".into(),
+    }
 }
 
 /// Downloads a song into the kept-songs store at `dest`. False if it couldn't.
@@ -3823,7 +3856,7 @@ impl App {
             // Already being found (the pointer rested on it, or it's next in the queue):
             // wait for that instead of starting over, unless audio is ready on disk.
             if let Some(src) = offline_or_wait(&track, offline.as_deref(), &in_flight) {
-                crate::audio::trace("link: on this PC (downloaded or kept)");
+                crate::audio::trace(&disk_play_note(&track.id));
                 return src;
             }
             // Kept (not taken) so playing the same song again soon skips the lookup too.
@@ -3979,6 +4012,8 @@ impl App {
         if wanted.is_empty() {
             return;
         }
+        let ids: Vec<String> = wanted.iter().map(|t| t.id.clone()).collect();
+        note_ahead(&ids, if first { "next in queue" } else { "list opened" });
         {
             let mut q = self.warm_queue.lock().unwrap();
             q.retain(|t| !wanted.iter().any(|w| w.id == t.id));
@@ -5253,5 +5288,23 @@ mod queue_isolation_tests {
         let (q, pos, _) = build_queue(&library, 37, true, &mut StdRng::seed_from_u64(0));
         assert_eq!((ids(&q), pos, q[0].id.as_str()), (ids(&library), 0, "lib37"));
         assert_ne!(q, library, "actually shuffled");
+    }
+}
+
+#[cfg(test)]
+mod disk_note_tests {
+    use super::{disk_play_note, note_ahead, note_kept_ahead};
+
+    #[test]
+    fn a_disk_play_says_whether_it_was_downloaded_ahead() {
+        note_ahead(&["t:list1".to_string(), "t:list2".to_string()], "list opened");
+        note_ahead(&["t:next".to_string()], "next in queue");
+        note_kept_ahead("t:list1");
+        note_kept_ahead("t:next");
+        assert!(disk_play_note("t:list1").contains("downloaded ahead (list opened)"));
+        assert!(disk_play_note("t:next").contains("downloaded ahead (next in queue)"));
+        // Queued but never finished downloading, or never queued: kept from before.
+        assert!(disk_play_note("t:list2").contains("kept earlier"));
+        assert!(disk_play_note("t:other").contains("kept earlier"));
     }
 }

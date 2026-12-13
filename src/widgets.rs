@@ -62,6 +62,7 @@ pub fn artwork(ui: &Ui, rect: Rect, url: Option<&str>, radius: CornerRadius) {
     ui.painter().rect_filled(rect, radius, pal().surface_active);
     paint_icon(ui.painter(), rect.center(), icon::MUSIC_NOTES, regular(rect.height() * 0.38), pal().text_faint);
     if let Some(url) = url {
+        let url = &*crate::artcache::sized(url, rect.width().max(rect.height()) * ui.ctx().pixels_per_point());
         crate::artcache::drawn(url);
         let mut img = egui::Image::new(url).corner_radius(radius).show_loading_spinner(false);
         // YouTube video pictures are wide: show their middle square instead of squashing them.

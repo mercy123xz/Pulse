@@ -118,6 +118,32 @@ impl ArtLoader {
 /// (640 covers a 2x screen); a 1000 px cover costs 4 MB in memory and makes the software
 /// renderer slow when it is drawn at list size.
 const MAX_SIDE: u32 = 640;
+/// Sizes Deezer's picture server keeps ready.
+const DEEZER_SIZES: [u32; 4] = [56, 250, 500, 1000];
+
+/// The same Deezer picture at the smallest size that is still sharp at `px` screen pixels,
+/// never bigger than `url` asks for. Callers mostly pass the 500 px link, even for a small
+/// card. Other pictures come back unchanged.
+pub fn sized(url: &str, px: f32) -> std::borrow::Cow<'_, str> {
+    let unchanged = std::borrow::Cow::Borrowed(url);
+    let Some(rest) = url.strip_prefix("https://cdn-images.dzcdn.net/images/") else { return unchanged };
+    // "<kind>/<hash>/<n>x<n>-000000-80-0-0.jpg"
+    let mut parts = rest.splitn(3, '/');
+    let (Some(_), Some(hash), Some(file)) = (parts.next(), parts.next(), parts.next()) else { return unchanged };
+    let Some((dims, tail)) = file.split_once('-') else { return unchanged };
+    let Some((w, h)) = dims.split_once('x') else { return unchanged };
+    let Ok(n) = w.parse::<u32>() else { return unchanged };
+    if hash.is_empty() || w != h {
+        return unchanged;
+    }
+    let want = DEEZER_SIZES.into_iter().find(|s| *s as f32 >= px).unwrap_or(n).min(n);
+    if want == n {
+        return unchanged;
+    }
+    let start = url.len() - file.len();
+    format!("{}{want}x{want}-{tail}", &url[..start]).into()
+}
+
 /// Pictures with more pixels than this aren't opened at all (decoding them needs gigabytes).
 const MAX_PIXELS: u64 = 120_000_000;
 
@@ -397,5 +423,38 @@ mod fit_tests {
         assert_eq!(local_path("file:///C:/Users/a/x.png").unwrap(), PathBuf::from("C:/Users/a/x.png"));
         assert_eq!(local_path("file:///home/a/x.png").unwrap(), PathBuf::from("/home/a/x.png"));
         assert!(local_path("https://x/y.png").is_none());
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::sized;
+
+    const BIG: &str = "https://cdn-images.dzcdn.net/images/cover/0a1b/500x500-000000-80-0-0.jpg";
+
+    #[test]
+    fn deezer_pictures_are_asked_for_at_the_size_shown() {
+        // A 180 px card on a normal screen: 250 is still sharp.
+        assert_eq!(sized(BIG, 180.0), "https://cdn-images.dzcdn.net/images/cover/0a1b/250x250-000000-80-0-0.jpg");
+        // The same card at 150% scaling needs 270 real pixels: keep 500.
+        assert_eq!(sized(BIG, 270.0), BIG);
+        // A song row's little cover.
+        assert_eq!(sized(BIG, 48.0), "https://cdn-images.dzcdn.net/images/cover/0a1b/56x56-000000-80-0-0.jpg");
+        // Never bigger than the address asked for.
+        let small = "https://cdn-images.dzcdn.net/images/artist/ff/56x56-000000-80-0-0.jpg";
+        assert_eq!(sized(small, 400.0), small);
+    }
+
+    #[test]
+    fn other_pictures_are_left_alone() {
+        for url in [
+            "https://i.ytimg.com/vi/LGzannHdxxU/hqdefault.jpg",
+            "https://i1.sndcdn.com/artworks-x-t500x500.jpg",
+            "file:///C:/Users/me/cover.png",
+            "https://cdn-images.dzcdn.net/images/artist//500x500-000000-80-0-0.jpg",
+            "https://cdn-images.dzcdn.net/images/cover/0a1b/300x200-000000-80-0-0.jpg",
+        ] {
+            assert_eq!(sized(url, 50.0), url);
+        }
     }
 }
