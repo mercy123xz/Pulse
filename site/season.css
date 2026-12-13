@@ -6,13 +6,13 @@ html[data-season="christmas"] {
   --accent: #c62828;
   --accent-soft: #f28b82;
   --pine: #5fd38d;
-  --snow: rgba(255, 255, 255, .7);
+  --snow: rgba(255, 255, 255, .9);
 }
 html[data-season="christmas"][data-theme="light"] {
   --accent: #b3261e;
   --accent-soft: #b3261e;
   --pine: #1e6b40;
-  --snow: rgba(84, 110, 140, .5);
+  --snow: rgba(84, 110, 140, .6);
 }
 
 /* The purple that isn't a variable: hovers, logos, the intro and the help box. */
@@ -50,7 +50,6 @@ html[data-season="christmas"] .playing .eq i { background: var(--pine); }
 [data-theme="light"] :is(.lights, [data-lights]) .off .glow { opacity: 0; }
 .lights { animation: lights-in .9s cubic-bezier(.16, 1, .3, 1) both; }
 @keyframes lights-in { from { opacity: 0; transform: translateY(-6px); } }
-@media (prefers-reduced-motion: reduce) { .lights { animation: none; } }
 
 /* The phone menu opens over the lights. */
 html[data-season="christmas"] .menu-panel { z-index: 2; }
@@ -123,10 +122,6 @@ html[data-season="christmas"] .menu-panel { z-index: 2; }
 .xa-orn { position: absolute; top: 50%; left: var(--p); width: 16px; height: 19px; transform: translate(-50%, -58%); transition: left 1s linear; filter: drop-shadow(0 1px 1.5px rgba(0, 0, 0, .35)); }
 .xa-wrap .xa-bar::before, .xa-wrap .xa-orn { transition: none; }
 .xa-right { justify-self: end; display: flex; align-items: center; gap: .9rem; color: var(--u); }
-@media (prefers-reduced-motion: reduce) {
-  .xa-bar::before, .xa-orn, .xa-play { transition: none; }
-  .xa .eq i { animation: none; height: 70%; }
-}
 @media (max-width: 620px) {
   .xa-body { grid-template-columns: 1fr; min-height: 0; }
   .xa-side, .xa-right { display: none; }

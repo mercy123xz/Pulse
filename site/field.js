@@ -2,12 +2,13 @@
    behind the hero. One WebGL pass per frame (each line is worked out in
    the fragment shader, nothing per line on the CPU), so it holds the screen's frame rate.
    The pointer swells the lines under it and sends ripples out; scrolling past the hero
-   flattens it. It draws only while on screen; reduce motion gets one still frame, and a
-   browser without WebGL keeps the plain background. */
+   flattens it. It draws only while on screen, and a browser
+   without WebGL keeps the plain background. */
 (function () {
   "use strict";
   var root = document.documentElement;
-  var still = matchMedia("(prefers-reduced-motion: reduce)");
+  // Moves for everyone, even with "reduce motion" on: the site owner's choice, as in smooth.js.
+  var still = { matches: false };
   var FRAG = [
     "precision mediump float;",
     "uniform vec2 uRes; uniform float uTime, uDpr, uFlat, uAlpha, uBase, uScale, uQuietLeft;",
@@ -137,7 +138,6 @@
     new MutationObserver(colours).observe(root, { attributes: true, attributeFilter: ["data-theme", "data-season"] });
     if ("ResizeObserver" in window) new ResizeObserver(size).observe(host); else addEventListener("resize", size);
     new IntersectionObserver(function (e) { visible = e[0].isIntersecting; go(); }).observe(host);
-    still.addEventListener && still.addEventListener("change", go);
     addEventListener("scroll", function () { if (still.matches) draw(); }, { passive: true });
     host.addEventListener("pointermove", function (e) {
       if (still.matches || e.pointerType === "touch") return;

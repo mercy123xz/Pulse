@@ -6,7 +6,8 @@
   "use strict";
   var root = document.documentElement;
   if (root.dataset.season !== "christmas") return;
-  var still = matchMedia("(prefers-reduced-motion: reduce)");
+  // Moves for everyone, even with "reduce motion" on: the site owner's choice, as in smooth.js.
+  var still = { matches: false };
   var NS = "http://www.w3.org/2000/svg";
   // Red, green, blue glass, and the same glass unlit (42% as bright).
   var COLORS = [["#ff4a3e", "#6b1f1a"], ["#40d670", "#1b5a2f"], ["#4a86ff", "#1f386b"]];
@@ -60,17 +61,13 @@
     }
   }
 
-  // About one bulb in four dims, picked again every 0.9 s. Nothing moves with reduce motion,
-  // or while the tab is hidden.
+  // About one bulb in four dims, picked again every 0.9 s; nothing changes while the tab is hidden.
   setInterval(function () {
     if (still.matches || document.hidden) return;
     strings.forEach(function (box) {
       box.querySelectorAll(".bulb").forEach(function (b) { b.classList.toggle("off", Math.random() < 0.25); });
     });
   }, 900);
-  still.addEventListener && still.addEventListener("change", function () {
-    if (still.matches) document.querySelectorAll(".bulb.off").forEach(function (b) { b.classList.remove("off"); });
-  });
 
   var nav = document.querySelector(".nav");
   if (nav) {
@@ -82,10 +79,10 @@
   document.querySelectorAll("[data-lights]").forEach(string);
 
   // ------------------------------------------------------------------ Snow
-  // A few slow, faint flakes behind the hero text. Off with reduce motion; stops when the
-  // hero is off screen or the tab is hidden; moves at the screen's frame rate.
+  // Soft flakes falling behind the hero text at the screen's frame rate. They stop
+  // when the hero is off screen or the tab is hidden.
   var hero = document.querySelector(".hero");
-  if (hero && !still.matches) {
+  if (hero) {
     var cv = document.createElement("canvas");
     cv.className = "snow";
     cv.setAttribute("aria-hidden", "true");
@@ -96,16 +93,16 @@
       W = hero.clientWidth; H = hero.clientHeight;
       cv.width = W * r; cv.height = H * r;
       ctx.setTransform(r, 0, 0, r, 0, 0);
-      var want = Math.round(Math.min(46, W / 32));
+      var want = Math.round(Math.min(80, W / 20));
       while (flakes.length < want) flakes.push(flake(true));
       flakes.length = want;
     };
     var flake = function (anywhere) {
-      return { x: Math.random() * W, y: anywhere ? Math.random() * H : -6, r: 0.8 + Math.random() * 1.8, v: 10 + Math.random() * 18, a: 0.25 + Math.random() * 0.45, p: Math.random() * 6.28 };
+      return { x: Math.random() * W, y: anywhere ? Math.random() * H : -6, r: 1.4 + Math.random() * 2.4, v: 14 + Math.random() * 26, a: 0.35 + Math.random() * 0.5, p: Math.random() * 6.28 };
     };
     var tick = function (t) {
       raf = 0;
-      if (!seen || document.hidden || still.matches) { ctx.clearRect(0, 0, W, H); return; }
+      if (!seen || document.hidden || still.matches) { if (still.matches) paintStill(); return; }
       raf = requestAnimationFrame(tick);
       var dt = Math.min((t - last) / 1000, 0.1);
       last = t;
@@ -123,6 +120,12 @@
       });
       ctx.globalAlpha = 1;
     };
+    var paintStill = function () {
+      ctx.clearRect(0, 0, W, H);
+      ctx.fillStyle = colour;
+      flakes.forEach(function (f) { ctx.globalAlpha = f.a; ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, 6.2832); ctx.fill(); });
+      ctx.globalAlpha = 1;
+    };
     var go = function () { if (!raf) raf = requestAnimationFrame(tick); };
     // The flakes' colour comes from season.css, read again only when the theme changes.
     var colour = "#fff";
@@ -130,6 +133,7 @@
     paint();
     new MutationObserver(paint).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
     size();
+    go();
     if ("ResizeObserver" in window) new ResizeObserver(size).observe(hero); else addEventListener("resize", size);
     document.addEventListener("visibilitychange", go);
     new IntersectionObserver(function (e) { seen = e[0].isIntersecting; go(); }).observe(hero);
