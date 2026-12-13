@@ -159,7 +159,7 @@ fn local_source(path: &std::path::Path, duration: Option<f64>) -> Result<StreamS
         Some("mp3") => crate::audio::Codec::Mp3,
         _ => return Err("SoundCloud has this track in a form Pulse can't play.".into()),
     };
-    Ok(StreamSource {
+    Ok(StreamSource { refresh: None,
         url: format!("file://{}", path.display()),
         headers: vec![],
         codec,

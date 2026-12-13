@@ -150,6 +150,62 @@ pub struct StreamSource {
     pub duration: Option<Duration>,
     /// Keep a copy here once all of it has downloaded, so it starts at once next time.
     pub keep_as: Option<std::path::PathBuf>,
+    /// Finds a new link to the same audio if this one stops working partway through.
+    pub refresh: Option<Refresh>,
+}
+
+/// Finds a new link to the same audio (see `Link::renew`).
+#[derive(Clone)]
+pub struct Refresh(pub Arc<dyn Fn() -> Option<StreamSource> + Send + Sync>);
+
+impl std::fmt::Debug for Refresh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Refresh")
+    }
+}
+
+/// Where the rest of a song downloads from. It can change once, partway through: when
+/// requests keep failing, `renew` asks for a new link to the same file and the download
+/// carries on from the same byte.
+struct Link {
+    now: Mutex<(String, Vec<(String, String)>)>,
+    refresh: Option<Refresh>,
+    /// Whether the one new link has been asked for (a lock, so a second thread that
+    /// fails meanwhile waits for the answer instead of asking again).
+    renewed: Mutex<bool>,
+    total: Option<u64>,
+}
+
+impl Link {
+    fn new(src: &StreamSource, total: Option<u64>) -> Self {
+        Link { now: Mutex::new((src.url.clone(), src.headers.clone())), refresh: src.refresh.clone(), renewed: Mutex::new(false), total }
+    }
+
+    fn get(&self) -> (String, Vec<(String, String)>) {
+        self.now.lock().unwrap().clone()
+    }
+
+    /// After the second failure in a row, once per song: switches to a new link, if it is
+    /// the same file (same size), so the bytes already here still fit.
+    fn renew(&self, failures: u64) {
+        let Some(refresh) = self.refresh.as_ref().filter(|_| failures >= 2) else { return };
+        let mut renewed = self.renewed.lock().unwrap();
+        if std::mem::replace(&mut *renewed, true) {
+            return;
+        }
+        trace("audio data: the link keeps failing, asking for a new one");
+        let fresh = (refresh.0)().filter(|s| {
+            let size = s.content_length.or_else(|| crate::net::get_range(&s.url, &s.headers, 0, Some(0)).ok().and_then(|r| r.total));
+            self.total.is_some() && size == self.total
+        });
+        match fresh {
+            Some(s) => {
+                *self.now.lock().unwrap() = (s.url, s.headers);
+                trace("audio data: new link ready, carrying on");
+            }
+            None => trace("audio data: no new link to the same file"),
+        }
+    }
 }
 
 /// Works out where the audio is. Gets a callback for showing progress
@@ -327,8 +383,7 @@ fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'sta
     // (ranges) and its size is known, the rest is fetched as several pieces at once.
     {
         let buf = buf.clone();
-        let url = src.url.clone();
-        let headers = src.headers.clone();
+        let link = Arc::new(Link::new(src, total));
         let partial = first.partial;
         let body = first.body;
         let keep_as = src.keep_as.clone();
@@ -339,9 +394,9 @@ fn open_traced(src: &StreamSource, still_wanted: impl Fn() -> bool + Send + 'sta
             };
             // The other pieces start once the beginning of the song is in (see HEAD_START),
             // while the first one is still arriving.
-            let pieces = parallel_from.map(|from| ParallelPieces::start(&url, &headers, from, total.unwrap(), &buf, HEAD_START.load(Ordering::Relaxed)));
+            let pieces = parallel_from.map(|from| ParallelPieces::start(&link, from, total.unwrap(), &buf, HEAD_START.load(Ordering::Relaxed)));
             let still = || !buf.state.lock().unwrap().cancelled && still_wanted();
-            sequential_download(&buf, &url, &headers, body, partial, if pieces.is_some() { Some(FIRST_CHUNK) } else { total }, &buffered, &still);
+            sequential_download(&buf, &link, body, partial, if pieces.is_some() { Some(FIRST_CHUNK) } else { total }, &buffered, &still);
             if let Some(mut p) = pieces {
                 p.finish(&buf, &buffered, total.unwrap(), &still);
             }
@@ -501,8 +556,7 @@ fn out_rate() -> rodio::SampleRate {
 #[allow(clippy::too_many_arguments)]
 fn sequential_download(
     buf: &StreamBuffer,
-    url: &str,
-    headers: &[(String, String)],
+    link: &Link,
     mut body: Box<dyn Read + Send>,
     partial: bool,
     until: Option<u64>,
@@ -519,6 +573,9 @@ fn sequential_download(
         }
         match body.read(&mut chunk) {
             Ok(n) if n > 0 => {
+                // Only sound arriving counts as working: a link that answers and then sends
+                // nothing has to keep counting as failing, or it never gets replaced.
+                retries = 0;
                 if std::mem::take(&mut first_bytes) {
                     trace(&format!("audio data: first {n} bytes arrived"));
                 }
@@ -547,18 +604,19 @@ fn sequential_download(
                 if let Err(e) = &result {
                     trace(&format!("audio data: connection dropped at {} KB ({e}), resuming", have / 1024));
                     retries += 1;
+                    link.renew(retries);
                     if !wait_to_retry(retries, still) {
                         return;
                     }
                 }
                 let end = until.or(total).map(|t| (have + CHUNK).min(t) - 1);
-                match crate::net::get_range(url, headers, have, end) {
-                    Ok(next) => {
-                        body = next.body;
-                        retries = 0;
-                    }
-                    Err(_) => {
+                let (url, headers) = link.get();
+                match crate::net::get_range(&url, &headers, have, end) {
+                    // The rest of the same file (a different size would not fit with what's here).
+                    Ok(next) if total.is_none() || next.total == total => body = next.body,
+                    _ => {
                         retries += 1;
+                        link.renew(retries);
                         if !wait_to_retry(retries, still) {
                             return;
                         }
@@ -616,7 +674,7 @@ mod stale_loader_tests {
     }
 
     fn wav_source(url: String) -> StreamSource {
-        StreamSource { url, headers: vec![], codec: Codec::Wav, content_length: None, notice: None, duration: None, keep_as: None }
+        StreamSource { refresh: None, url, headers: vec![], codec: Codec::Wav, content_length: None, notice: None, duration: None, keep_as: None }
     }
 
     #[test]
@@ -687,8 +745,7 @@ mod stale_loader_tests {
 
 /// Pieces of a file downloading side by side, added to the buffer in order.
 struct ParallelPieces {
-    url: String,
-    headers: Vec<(String, String)>,
+    link: Arc<Link>,
     /// Start of each piece, and its download (None once handed out to a thread).
     starts: Vec<u64>,
     total: u64,
@@ -700,13 +757,13 @@ struct ParallelPieces {
 
 impl ParallelPieces {
     /// Starts the first few pieces once `head_start` bytes of the song are in `buf`.
-    fn start(url: &str, headers: &[(String, String)], from: u64, total: u64, buf: &Arc<StreamBuffer>, head_start: u64) -> Self {
+    fn start(link: &Arc<Link>, from: u64, total: u64, buf: &Arc<StreamBuffer>, head_start: u64) -> Self {
         let starts: Vec<u64> = (from..total).step_by(PIECE as usize).collect();
         let (tx, rx) = std::sync::mpsc::channel();
         let first = starts.len().min(PARALLEL);
-        let p = Self { url: url.to_string(), headers: headers.to_vec(), tries: vec![0; starts.len()], starts, total, next_to_start: first, rx, tx };
+        let p = Self { link: link.clone(), tries: vec![0; starts.len()], starts, total, next_to_start: first, rx, tx };
         let jobs: Vec<(u64, u64)> = p.starts[..first].iter().map(|&s| (s, (s + PIECE).min(total) - 1)).collect();
-        let (url, headers, tx, buf) = (p.url.clone(), p.headers.clone(), p.tx.clone(), buf.clone());
+        let (link, tx, buf) = (p.link.clone(), p.tx.clone(), buf.clone());
         std::thread::spawn(move || {
             {
                 let mut st = buf.state.lock().unwrap();
@@ -718,7 +775,7 @@ impl ParallelPieces {
                 }
             }
             for (i, (start, end)) in jobs.into_iter().enumerate() {
-                Self::fetch(url.clone(), headers.clone(), tx.clone(), i, start, end);
+                Self::fetch(link.clone(), tx.clone(), i, start, end);
             }
         });
         p
@@ -727,11 +784,12 @@ impl ParallelPieces {
     fn launch(&self, i: usize) {
         let start = self.starts[i];
         let end = (start + PIECE).min(self.total) - 1;
-        Self::fetch(self.url.clone(), self.headers.clone(), self.tx.clone(), i, start, end);
+        Self::fetch(self.link.clone(), self.tx.clone(), i, start, end);
     }
 
-    fn fetch(url: String, headers: Vec<(String, String)>, tx: std::sync::mpsc::Sender<(usize, Result<Vec<u8>, String>)>, i: usize, start: u64, end: u64) {
+    fn fetch(link: Arc<Link>, tx: std::sync::mpsc::Sender<(usize, Result<Vec<u8>, String>)>, i: usize, start: u64, end: u64) {
         std::thread::spawn(move || {
+            let (url, headers) = link.get();
             let r = crate::net::get_range(&url, &headers, start, Some(end)).and_then(|mut r| {
                 let mut v = Vec::with_capacity((end - start + 1) as usize);
                 r.body.read_to_end(&mut v).map_err(|e| e.to_string())?;
@@ -779,6 +837,7 @@ impl ParallelPieces {
                 }
                 Ok((i, Err(_))) => {
                     self.tries[i] += 1;
+                    self.link.renew(self.tries[i] as u64);
                     if !wait_to_retry(self.tries[i] as u64, still) {
                         return;
                     }
@@ -1843,7 +1902,7 @@ pub mod tests {
     }
 
     fn source(url: String, codec: Codec) -> StreamSource {
-        StreamSource { url, headers: vec![], codec, content_length: None, notice: None, duration: None, keep_as: None }
+        StreamSource { refresh: None, url, headers: vec![], codec, content_length: None, notice: None, duration: None, keep_as: None }
     }
 
     fn check_stream_and_seek(file: &str, codec: Codec, ranges: bool) {
@@ -2008,6 +2067,29 @@ pub mod tests {
         assert!((secs - 8.0).abs() < 0.1, "every part of the song arrived, in order: {secs:.2} s");
     }
 
+    /// A link that keeps failing (it stops sending after 64 KB, every time) is swapped for
+    /// a new one to the same file, once, and the song plays to the end.
+    #[test]
+    fn a_link_that_keeps_failing_is_replaced_once() {
+        crate::net::IDLE_LIMIT_MS.store(1_000, Ordering::Relaxed);
+        let data = wav_of(8);
+        let dead = stalling_server(data.clone(), 64 * 1024, usize::MAX);
+        let good = slow_server(data, 4_000_000, true);
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut src = source(dead, Codec::Wav);
+        src.refresh = Some(Refresh(Arc::new({
+            let asked = asked.clone();
+            move || {
+                asked.fetch_add(1, Ordering::SeqCst);
+                Some(source(good.clone(), Codec::Wav))
+            }
+        })));
+        let samples = within(Duration::from_secs(30), move || open_streaming_decoder(&src, || true, Loading::at(0.0)).expect("decoder").count());
+        let secs = samples.expect("finished") as f32 / (out_rate().get() as f32 * 2.0);
+        assert!((secs - 8.0).abs() < 0.1, "the whole song, from both links, in order: {secs:.2} s");
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "asked for a new link once");
+    }
+
     /// While a stuck song waits for its download on the audio thread, moving on from it lets
     /// that thread go at once (otherwise changing songs or jumping waited for it).
     #[test]
@@ -2121,7 +2203,7 @@ mod prepared_download_tests {
     use std::time::Instant;
 
     fn wav_source(url: String) -> StreamSource {
-        StreamSource { url, headers: vec![], codec: Codec::Wav, content_length: None, notice: None, duration: None, keep_as: None }
+        StreamSource { refresh: None, url, headers: vec![], codec: Codec::Wav, content_length: None, notice: None, duration: None, keep_as: None }
     }
 
     #[test]

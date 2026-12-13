@@ -1145,7 +1145,7 @@ pub(crate) fn source_from_info(json: &str) -> Result<StreamSource, String> {
         other => return Err(format!("YouTube only has this song in a format Pulse can't play yet ({}).", other.unwrap_or("unknown"))),
     };
     let headers = f.http_headers.into_iter().filter(|(k, _)| !k.eq_ignore_ascii_case("accept-encoding")).collect();
-    Ok(StreamSource {
+    Ok(StreamSource { refresh: None,
         url,
         headers,
         codec,

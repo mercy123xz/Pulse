@@ -561,7 +561,7 @@ fn offline_source(track: &Track, downloaded: Option<&std::path::Path>) -> Option
     }
     let path = downloaded.filter(|p| p.is_file())?;
     let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("m4a");
-    Some(Ok(StreamSource {
+    Some(Ok(StreamSource { refresh: None,
         url: format!("file://{}", path.display()),
         headers: vec![],
         codec: crate::audio::Codec::from_extension(ext).unwrap_or(crate::audio::Codec::Mp4),
@@ -3804,6 +3804,21 @@ impl App {
         let quality = self.saved.settings.stream_quality;
         // Songs are being played: keep a yt-dlp ready for the next one.
         crate::youtube::get_ready(quality);
+        // A link that stops working partway through is replaced by a new one for the same
+        // video (no search, no switch to SoundCloud), which is also kept for playing it again.
+        let refresh = {
+            let (track, ids, prefetched) = (track.clone(), ids.clone(), prefetched.clone());
+            crate::audio::Refresh(Arc::new(move || {
+                let video = ids.lock().unwrap().get(&track.id).cloned()?;
+                let (src, _) = crate::youtube::resolve(&track, Some(video), quality, false, &|_| {}).ok()?;
+                prefetched.lock().unwrap().insert(track.id.clone(), (src.clone(), Instant::now()));
+                Some(src)
+            }))
+        };
+        let renewable = move |mut src: StreamSource| {
+            src.refresh = Some(refresh.clone());
+            src
+        };
         Box::new(move |status| {
             // Already being found (the pointer rested on it, or it's next in the queue):
             // wait for that instead of starting over, unless audio is ready on disk.
@@ -3817,7 +3832,7 @@ impl App {
                 && at.elapsed() < LINK_LIFETIME
             {
                 crate::audio::trace(&format!("link: found ahead of time, ready {} ms before it was needed", at.elapsed().as_millis()));
-                return Ok(kept_for_next_time(src, &track));
+                return Ok(renewable(kept_for_next_time(src, &track)));
             }
             let known = ids.lock().unwrap().get(&track.id).cloned();
             crate::audio::trace(if known.is_some() { "link: asking yt-dlp now (video already known, no search)" } else { "link: searching YouTube now, then asking yt-dlp" });
@@ -3835,7 +3850,7 @@ impl App {
                 Ok((src, video)) => {
                     ids.lock().unwrap().insert(track.id.clone(), video);
                     prefetched.lock().unwrap().insert(track.id.clone(), (src.clone(), Instant::now()));
-                    Ok(kept_for_next_time(src, &track))
+                    Ok(renewable(kept_for_next_time(src, &track)))
                 }
                 Err(e) => {
                     // A saved video id may have gone away: forget it so the next try searches again.
@@ -4984,7 +4999,7 @@ mod ahead_tests {
     fn songs_loaded_ahead_land_in_the_kept_songs() {
         let song: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
         let url = crate::audio::tests::slow_server(song.clone(), 40_000_000, true);
-        let src = StreamSource {
+        let src = StreamSource { refresh: None,
             url,
             headers: vec![],
             codec: crate::audio::Codec::Mp4,
@@ -5001,7 +5016,7 @@ mod ahead_tests {
         assert_eq!(std::fs::read(&dest).unwrap(), song);
         assert!(!dest.with_extension("ahead").exists(), "no half file left behind");
         // A server that's gone: nothing kept, nothing left behind.
-        let gone = StreamSource { url: "http://127.0.0.1:9/x".into(), ..src };
+        let gone = StreamSource { refresh: None, url: "http://127.0.0.1:9/x".into(), ..src };
         assert!(!keep_ahead(&gone, &dir.join("dz_2.m4a")));
         assert!(!dir.join("dz_2.m4a").exists() && !dir.join("dz_2.ahead").exists());
         let _ = std::fs::remove_dir_all(&dir);
