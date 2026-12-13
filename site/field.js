@@ -192,7 +192,24 @@
       }
       return level;
     };
+    // The music plays the whole time: right away if the browser allows sound before a click,
+    // else from the visitor's first click, tap or key (on a first visit, "Press to enter").
+    // Pausing it with the button keeps it paused.
+    var paused = false;
+    var begin = function () {
+      listen();
+      if (!paused && au.paused) au.play().catch(function () {});
+    };
+    au.play().catch(function () {});
+    ["pointerdown", "keydown"].forEach(function (ev) {
+      document.addEventListener(ev, function first(e) {
+        document.removeEventListener(ev, first, true);
+        if (btn.contains(e.target)) return;
+        begin();
+      }, true);
+    });
     btn.addEventListener("click", function () {
+      paused = !au.paused;
       if (au.paused) {
         listen();
         au.play().catch(function () {});
