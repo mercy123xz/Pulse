@@ -2343,7 +2343,7 @@ fn list_toolbar(app: &mut App, ui: &mut Ui, tracks: &[Track], playlist: Option<u
                 for s in crate::app::SortBy::ALL {
                     let check = if s == sort { icon::CHECK } else { "" };
                     if menu_item(ui, check, s.label()) {
-                        app.list_view.sort = s;
+                        app.set_sort(s);
                     }
                 }
             });

@@ -193,6 +193,9 @@ pub struct LocalPlaylist {
     /// What was last sent there (see `LocalPlaylist::fingerprint`).
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub published: u64,
+    /// The sort this playlist was last shown with, so it opens the same way next time.
+    #[serde(default, skip_serializing_if = "SortBy::is_custom")]
+    pub sort: SortBy,
 }
 
 fn is_zero_u64(n: &u64) -> bool {
@@ -241,7 +244,7 @@ pub struct ListView {
     pub sort: SortBy,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SortBy {
     #[default]
     Custom,
@@ -253,6 +256,10 @@ pub enum SortBy {
 }
 
 impl SortBy {
+    pub fn is_custom(&self) -> bool {
+        *self == SortBy::Custom
+    }
+
     pub const ALL: [SortBy; 6] = [SortBy::Custom, SortBy::Title, SortBy::Artist, SortBy::Album, SortBy::RecentlyAdded, SortBy::Duration];
 
     pub fn label(self) -> &'static str {
@@ -482,6 +489,9 @@ pub struct Saved {
     pub last_queue: Vec<Track>,
     pub last_queue_pos: usize,
     pub last_position: f32,
+    /// The sort Liked Songs and Local Files were last shown with.
+    pub liked_sort: SortBy,
+    pub local_sort: SortBy,
 }
 
 /// Your profile, kept on this computer.
@@ -536,6 +546,8 @@ impl Default for Saved {
             last_queue: vec![],
             last_queue_pos: 0,
             last_position: 0.0,
+            liked_sort: SortBy::Custom,
+            local_sort: SortBy::Custom,
         }
     }
 }
@@ -1637,6 +1649,38 @@ impl App {
 
     // ---------------------------------------------------------------- navigation
 
+    /// Where the open list keeps the sort it was last shown with: on the playlist itself,
+    /// or in the library for Liked Songs and Local Files. Other pages don't remember one.
+    fn remembered_sort(&mut self) -> Option<&mut SortBy> {
+        match self.route {
+            Route::Local(i) => self.saved.playlists.get_mut(i).map(|p| &mut p.sort),
+            Route::Liked => Some(&mut self.saved.liked_sort),
+            Route::LocalFiles => Some(&mut self.saved.local_sort),
+            _ => None,
+        }
+    }
+
+    /// Starts the page just opened (by a link, Back or Forward) as itself: its own remembered
+    /// sort, no search or filter left over from the page before, and nothing selected.
+    fn enter_page(&mut self) {
+        self.list_view = ListView { sort: self.remembered_sort().map_or(SortBy::Custom, |s| *s), ..Default::default() };
+        // Liked Songs, Recently Played, Local Files and the playlists are all one table as
+        // far as the selection is concerned, so the anchor has to go with the rows. Left
+        // behind, a Shift+click on the next page would reach back to a row number that page
+        // may not have.
+        self.selection.1.clear();
+        self.selection.2 = None;
+    }
+
+    /// Sorts the open list and remembers it for next time.
+    pub fn set_sort(&mut self, sort: SortBy) {
+        self.list_view.sort = sort;
+        if let Some(kept) = self.remembered_sort() {
+            *kept = sort;
+            self.save_now = true;
+        }
+    }
+
     pub fn navigate(&mut self, route: Route, ctx: &egui::Context) {
         // Your own public profile is part of your profile page (one page, not two).
         let route = match route {
@@ -1669,14 +1713,8 @@ impl App {
             self.back.push(old);
         }
         self.forward.clear();
-        self.list_view = ListView::default();
         self.highlight = None;
-        // Liked Songs, Recently Played, Local Files and the playlists are all one table as
-        // far as the selection is concerned, so the anchor has to go with the rows. Left
-        // behind, a Shift+click on the next page would reach back to a row number that page
-        // may not have.
-        self.selection.1.clear();
-        self.selection.2 = None;
+        self.enter_page();
         self.featured_queue.clear();
         // Lookups for the page we left aren't needed any more.
         for t in self.views_queue.drain(..) {
@@ -1697,12 +1735,14 @@ impl App {
     pub fn go_back(&mut self, ctx: &egui::Context) {
         if let Some(r) = self.back.pop() {
             self.forward.push(std::mem::replace(&mut self.route, r));
+            self.enter_page();
             self.ensure_loaded(ctx);
         }
     }
     pub fn go_forward(&mut self, ctx: &egui::Context) {
         if let Some(r) = self.forward.pop() {
             self.back.push(std::mem::replace(&mut self.route, r));
+            self.enter_page();
             self.ensure_loaded(ctx);
         }
     }
@@ -3590,7 +3630,7 @@ impl App {
             n += 1;
         }
         let added = added_in_order(&p.tracks, now);
-        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: p.tracks.clone(), cover: None, added, public_id: None, published: 0 });
+        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: p.tracks.clone(), cover: None, added, ..Default::default() });
         self.save_now = true;
         self.toast(&format!("{} “{name}”", crate::i18n::tr("Saved a copy:")), ctx);
     }
@@ -4812,6 +4852,17 @@ mod share_tests {
         view.search = "zeb".into();
         assert_eq!(ids(apply_view(&list, &view, Some(&added), &genres)), ["a"]);
         assert_eq!(genre_chips(&list, &genres), ["Rap", "Pop"]);
+    }
+
+    #[test]
+    fn playlists_keep_their_sort() {
+        let old: LocalPlaylist = serde_json::from_str(r#"{"name":"a","tracks":[]}"#).unwrap();
+        assert_eq!(old.sort, SortBy::Custom);
+        let json = serde_json::to_string(&LocalPlaylist { sort: SortBy::RecentlyAdded, ..Default::default() }).unwrap();
+        assert_eq!(serde_json::from_str::<LocalPlaylist>(&json).unwrap().sort, SortBy::RecentlyAdded);
+        assert!(!serde_json::to_string(&LocalPlaylist::default()).unwrap().contains("sort"));
+        let saved: Saved = serde_json::from_str("{}").unwrap();
+        assert_eq!((saved.liked_sort, saved.local_sort), (SortBy::Custom, SortBy::Custom));
     }
 
     #[test]
