@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script>try{var t=localStorage.getItem("pulse-theme");document.documentElement.dataset.theme=t||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark")}catch(e){document.documentElement.dataset.theme="dark"}</script>
+<script>if(new Date().getMonth()===11)document.documentElement.dataset.season="christmas"</script>
 
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Downloading Pulse…</title>
@@ -46,6 +47,7 @@ a:focus-visible { outline: 3px solid var(--accent-soft); outline-offset: 3px; bo
 </style>
 <link rel="stylesheet" href="../site.css">
 <script defer src="../stats.js"></script>
+<link rel="stylesheet" href="/season.css">
 </head>
 <body>
 <main>
