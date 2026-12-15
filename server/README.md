@@ -188,3 +188,16 @@ INSERT OR REPLACE INTO artist_fixes (artist, item, action, note) VALUES ('123456
 Fixes show up the next time the artist page is opened (the app keeps an open page for a while;
 restarting Pulse is the sure way). Removing a row undoes it:
 `DELETE FROM artist_fixes WHERE artist = '123456' AND item = 'track:3135556';`
+
+**Moving a release to the real artist.** Add it to the real artist *and* hide it from the
+artist Deezer filed it under. That pair is a move (`GET /artist-moves`): the app then credits
+the release's songs to the real artist everywhere, so the artist name on the song and the
+artist card in search open the real page, not the pile. Example: the real Yumi (300085001)
+and TRASH, filed under a pile of Yumis (498063):
+
+```sql
+INSERT OR REPLACE INTO artist_fixes (artist, item, action, note) VALUES ('300085001', 'album:1101081302', 'add', 'TRASH');
+INSERT OR REPLACE INTO artist_fixes (artist, item, action, note) VALUES ('498063', 'album:1101081302', 'hide', 'real Yumi');
+```
+
+The app reads the moves every half hour.

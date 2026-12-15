@@ -212,6 +212,10 @@ r = await call("GET", "/fixes"); ok(r.status === 200 && Object.keys(r.data.fixes
   r = await call("GET", "/artist-extra?artist=111&name=che&t=Matches");
   ok(r.status === 200 && r.data.add.join() === "track:5" && r.data.hide.join() === "album:6" && r.data.tidal === null, "artist fixes, without TIDAL set up");
   r = await call("GET", "/artist-extra?artist=abc"); ok(r.status === 400, "artist must be a Deezer number");
+  env.DB.raw.exec("INSERT INTO artist_fixes (artist, item, action, note) VALUES ('777', 'album:6', 'add', 'moved'), ('888', 'track:9', 'add', 'no hide, not moved')");
+  r = await call("GET", "/artist-moves");
+  ok(r.status === 200 && r.data.moves["album:6"]?.from === "111" && r.data.moves["album:6"]?.to === "777", "added to one artist and hidden from another: a move");
+  ok(!r.data.moves["track:9"] && !r.data.moves["track:5"], "an add without a hide elsewhere isn't a move");
   // A TIDAL with two artists called "che": one shares titles with the Deezer page.
   env.TIDAL_CLIENT_ID = "id"; env.TIDAL_CLIENT_SECRET = "secret";
   const realFetch = globalThis.fetch;

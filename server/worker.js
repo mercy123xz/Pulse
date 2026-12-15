@@ -123,6 +123,7 @@ async function route(c, method, path) {
   if (method === "GET" && path === "/supporters") return supporters(c);
   if (method === "GET" && path === "/tidal/search") return tidalSearch(c);
   if (method === "GET" && path === "/artist-extra") return artistExtra(c);
+  if (method === "GET" && path === "/artist-moves") return artistMoves(c);
   fail(404, "Not found.");
 }
 
@@ -1029,6 +1030,21 @@ const normTitle = (s) =>
     .replace(/\$/g, "s")
     .replace(/ø/g, "o")
     .replace(/[^\p{L}\p{N}]/gu, "");
+
+// Songs and releases moved by hand from one artist to another: added to one artist page
+// and hidden from another in artist_fixes (Deezer filed the real Yumi's new releases under a
+// pile of other Yumis). The app credits them to the artist they were added to, so song
+// links and search open that page. Item ("album:N", "track:N") → { from, to }.
+async function artistMoves(c) {
+  const rows = await c.env.DB.prepare(
+    "SELECT a.item AS item, h.artist AS src, a.artist AS dst FROM artist_fixes a JOIN artist_fixes h ON h.item = a.item AND h.action = 'hide' AND h.artist != a.artist WHERE a.action = 'add' LIMIT 2000",
+  ).all();
+  const moves = {};
+  for (const r of rows.results || []) {
+    if (/^(track|album):\d{1,15}$/.test(r.item || "")) moves[r.item] = { from: String(r.src), to: String(r.dst) };
+  }
+  return c.reply(200, { moves });
+}
 
 async function artistExtra(c) {
   const url = new URL(c.request.url);

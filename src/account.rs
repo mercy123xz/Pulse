@@ -220,6 +220,19 @@ pub fn song_fixes(ids: &[String]) -> Result<std::collections::HashMap<String, cr
     parse(v.get("fixes").cloned().unwrap_or(Value::Null))
 }
 
+/// Songs and releases moved by hand to another artist (see `crate::fixes::move_track`):
+/// "album:<n>" or "track:<n>" → (from artist, to artist).
+pub fn artist_moves() -> Result<std::collections::HashMap<String, (String, String)>, String> {
+    #[derive(Deserialize)]
+    struct Move {
+        from: String,
+        to: String,
+    }
+    let v = call("GET", "/artist-moves", None, false)?;
+    let m: std::collections::HashMap<String, Move> = parse(v.get("moves").cloned().unwrap_or(Value::Null))?;
+    Ok(m.into_iter().map(|(k, m)| (k, (m.from, m.to))).collect())
+}
+
 /// What Pulse's server knows about an artist page Deezer gets wrong: songs and releases
 /// added or hidden by hand ("track:<Deezer number>", "album:<Deezer number>"), and the same
 /// artist's songs (ISRC) and releases (UPC) on TIDAL. See server/README.md.

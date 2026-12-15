@@ -400,7 +400,7 @@ pub fn featured_artists(track_id: u64) -> Result<Vec<ArtistRef>, String> {
 }
 
 fn album_info(a: DzAlbum, fallback_artist: Option<&ArtistRef>) -> AlbumInfo {
-    AlbumInfo {
+    let mut info = AlbumInfo {
         id: a.id.to_string(),
         title: a.title,
         cover: a.cover_big.or(a.cover_xl).or(a.cover_medium.clone()),
@@ -410,7 +410,9 @@ fn album_info(a: DzAlbum, fallback_artist: Option<&ArtistRef>) -> AlbumInfo {
         record_type: a.record_type.unwrap_or_else(|| "album".into()),
         nb_tracks: a.nb_tracks,
         label: a.label,
-    }
+    };
+    crate::fixes::move_album(&mut info);
+    info
 }
 
 /// Converts a Deezer track. `album` fills in album details that the API leaves out
@@ -427,7 +429,7 @@ fn track(t: DzTrack, album: Option<&AlbumInfo>) -> Track {
     };
     let main = artist_ref(&t.artist);
     let featured = featured_from(&main, &t.contributors);
-    Track {
+    let mut t = Track {
         id: format!("dz:{}", t.id),
         title: t.title,
         duration: t.duration,
@@ -440,7 +442,9 @@ fn track(t: DzTrack, album: Option<&AlbumInfo>) -> Track {
         explicit: t.explicit_lyrics,
         preview: t.preview.filter(|p| !p.is_empty()),
         artwork: None,
-    }
+    };
+    crate::fixes::move_track(&mut t);
+    t
 }
 
 fn playlist_info(p: &DzPlaylist) -> PlaylistInfo {

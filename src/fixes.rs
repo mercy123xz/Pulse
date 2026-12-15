@@ -9,8 +9,9 @@
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
-use crate::deezer::Track;
+use crate::deezer::{AlbumInfo, ArtistRef, Track};
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Deserialize)]
 #[serde(default)]
@@ -112,9 +113,85 @@ pub fn video(id: &str) -> Option<String> {
     KNOWN.lock().unwrap().get(id).cloned().flatten().and_then(|f| f.video).filter(|v| !v.trim().is_empty())
 }
 
+/// Songs and releases moved by hand: added to one artist page and hidden from another in
+/// the server's artist fixes. Deezer files some artists' releases under a pile of
+/// namesakes (the real Yumi's TRASH sits under 137 releases by other Yumis); a move credits
+/// them to the real artist, so song links and search open that page.
+/// "album:<n>" / "track:<n>" → (from artist, to artist), when it was asked, and whether it
+/// was fetched (a failure is asked again sooner).
+type Moves = HashMap<String, (String, String)>;
+static MOVES: LazyLock<Mutex<Option<(Instant, bool, Moves)>>> = LazyLock::new(Default::default);
+
+/// The moves, fetched once per half hour (two minutes after a failure). Blocks only the
+/// first caller; Deezer requests run on worker threads.
+fn moves() -> Moves {
+    let mut m = MOVES.lock().unwrap();
+    let stale = match m.as_ref() {
+        None => true,
+        Some((at, ok, _)) => at.elapsed() > Duration::from_secs(if *ok { 1800 } else { 120 }),
+    };
+    if stale && !cfg!(test) {
+        *m = Some(match crate::account::artist_moves() {
+            Ok(v) => (Instant::now(), true, v),
+            Err(_) => (Instant::now(), false, m.take().map(|(_, _, v)| v).unwrap_or_default()),
+        });
+    }
+    m.as_ref().map(|(_, _, v)| v.clone()).unwrap_or_default()
+}
+
+fn credit(artists: &mut [&mut ArtistRef], (from, to): &(String, String)) {
+    for a in artists.iter_mut().filter(|a| a.id == *from) {
+        a.id = to.clone();
+        // The pile's picture (usually none); the artist page has the real one.
+        a.picture = None;
+    }
+}
+
+/// Credits a moved song to the artist it was moved to.
+pub fn move_track(t: &mut Track) {
+    let Some(n) = t.id.strip_prefix("dz:") else { return };
+    let moves = moves();
+    let keys = [Some(format!("track:{n}")), t.album.as_ref().map(|a| format!("album:{}", a.id))];
+    for mv in keys.iter().flatten().filter_map(|k| moves.get(k)) {
+        let mut artists: Vec<&mut ArtistRef> = std::iter::once(&mut t.artist).chain(t.featured.iter_mut()).collect();
+        credit(&mut artists, mv);
+    }
+}
+
+/// Credits a moved release to the artist it was moved to.
+pub fn move_album(a: &mut AlbumInfo) {
+    if let Some(mv) = moves().get(&format!("album:{}", a.id)) {
+        credit(&mut [&mut a.artist], mv);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moved_songs_and_releases_credit_the_real_artist() {
+        let mv = |from: &str, to: &str| (from.to_string(), to.to_string());
+        *MOVES.lock().unwrap() = Some((Instant::now(), true, HashMap::from([("album:10".into(), mv("498063", "300085001")), ("track:7".into(), mv("498063", "300085001"))])));
+        let pile = ArtistRef { id: "498063".into(), name: "Yumi".into(), picture: Some("none.jpg".into()) };
+        let other = ArtistRef { id: "1".into(), name: "Softwilly".into(), picture: None };
+        // On a moved release: the pile becomes the real artist, others stay.
+        let mut t = Track { id: "dz:5".into(), artist: other.clone(), featured: vec![pile.clone()], album: Some(crate::deezer::AlbumRef { id: "10".into(), title: "Partyy".into() }), ..Default::default() };
+        move_track(&mut t);
+        assert_eq!((t.artist.id.as_str(), t.featured[0].id.as_str(), t.featured[0].picture.as_deref()), ("1", "300085001", None));
+        // A moved song on another release.
+        let mut t = Track { id: "dz:7".into(), artist: pile.clone(), ..Default::default() };
+        move_track(&mut t);
+        assert_eq!(t.artist.id, "300085001");
+        // Not moved: left alone.
+        let mut t = Track { id: "dz:8".into(), artist: pile.clone(), album: Some(crate::deezer::AlbumRef { id: "11".into(), title: "Still".into() }), ..Default::default() };
+        move_track(&mut t);
+        assert_eq!(t.artist.id, "498063");
+        let mut a = AlbumInfo { id: "10".into(), artist: pile.clone(), ..Default::default() };
+        move_album(&mut a);
+        assert_eq!(a.artist.id, "300085001");
+        *MOVES.lock().unwrap() = None;
+    }
 
     #[test]
     fn a_chosen_video_wins_and_can_be_undone() {
