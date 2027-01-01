@@ -201,7 +201,7 @@ impl Theme {
             return Active {
                 palette: if light { HIGH_CONTRAST_LIGHT } else { HIGH_CONTRAST },
                 parts: Parts::NONE,
-                layout: self.layout,
+                layout: LayoutOpts { backdrop: false, ..self.layout },
                 radius: self.css.radius(),
             };
         }
@@ -773,7 +773,11 @@ mod tests {
         assert_eq!(get("Lunar").layout.sidebar, SidebarStyle::Icons);
         assert_eq!(get("Lunar").layout.hero, HeroStyle::FullBleed);
         assert!(get("Lunar").layout.inset);
-        assert!(get("Aurora").layout.backdrop && get("Default").layout.backdrop);
+        assert!(get("Aurora").layout.backdrop);
+        let default = get("Default");
+        assert!(!default.layout.backdrop);
+        assert_eq!(default.active(0, false).palette, DARK);
+        assert_eq!(default.active(1, false).palette, LIGHT);
         assert!(!get("Dreary Mono").layout.backdrop);
         let founders = get(SUPPORTERS_THEME);
         assert!(founders.layout.inset && founders.builtin);

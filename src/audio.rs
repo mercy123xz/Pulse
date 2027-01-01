@@ -2291,7 +2291,8 @@ mod prepared_download_tests {
         let server = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut req = [0; 4096];
-            s.read(&mut req).unwrap();
+            let received = s.read(&mut req).unwrap();
+            assert!(received > 0, "test client closed before sending a request");
             write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", wav.len()).unwrap();
             s.write_all(&wav[..128_000]).unwrap();
             // Hold the rest until the prepared song has started and Next has changed.

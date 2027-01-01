@@ -9,15 +9,20 @@ use crate::widgets::*;
 use egui::{Align, CornerRadius, Layout, RichText, Sense, Ui, vec2};
 use egui_phosphor::regular as icon;
 
-/// Narrower windows show lyrics as a page instead of a panel (the panel would crowd it).
-pub const PANEL_MIN_WINDOW: f32 = 1000.0;
+/// Narrower windows use the full lyrics page, leaving room for list controls.
 pub const PANEL_WIDTH: f32 = 320.0;
+
+fn panel_fits(app: &App, ctx: &egui::Context) -> bool {
+    let width = ctx.content_rect().width();
+    let left = if app.saved.settings.bottom_player { metrics::NAV_WIDTH } else { super::deck::width(width) };
+    width - left - PANEL_WIDTH - 2.0 * metrics::GUTTER as f32 >= 640.0
+}
 
 /// The lyrics button and L: the side panel on wide windows, else the lyrics page.
 pub fn toggle(app: &mut App, ctx: &egui::Context) {
     if app.route == Route::Lyrics {
         app.go_back(ctx);
-    } else if ctx.content_rect().width() >= PANEL_MIN_WINDOW {
+    } else if panel_fits(app, ctx) {
         app.saved.settings.lyrics_panel = !app.saved.settings.lyrics_panel;
     } else {
         app.navigate(Route::Lyrics, ctx);
@@ -26,7 +31,7 @@ pub fn toggle(app: &mut App, ctx: &egui::Context) {
 
 /// Whether the side panel is showing.
 pub fn panel_open(app: &App, ctx: &egui::Context) -> bool {
-    app.saved.settings.lyrics_panel && app.route != Route::Lyrics && ctx.content_rect().width() >= PANEL_MIN_WINDOW
+    app.saved.settings.lyrics_panel && app.route != Route::Lyrics && panel_fits(app, ctx)
 }
 
 pub fn lyrics_page(app: &mut App, ui: &mut Ui) {
@@ -35,8 +40,7 @@ pub fn lyrics_page(app: &mut App, ui: &mut Ui) {
         return;
     };
 
-    // Header: the song and the text options.
-    ui.add_space(12.0);
+    // Song and text options.
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
         artwork(ui, r, t.art_small(), r_sm());
@@ -212,7 +216,7 @@ fn lyrics_body(app: &mut App, ui: &mut Ui, t: &Track, size: f32, place: &str, fo
     }
 
     // Synced: highlight the line being sung.
-    let pos = if app.needs_load { 0.0 } else { app.audio.position().as_secs_f32() };
+    let pos = app.playhead_seconds();
     let current = lyr.line_at(pos);
     let scroll_key = egui::Id::new(("lyrics_scrolled", place, &t.id));
     let scrolled_to: Option<usize> = ui.data(|d| d.get_temp(scroll_key)).flatten();

@@ -1,6 +1,6 @@
 name = "Default"
 author = "Pulse"
-description = "Pulse's standard look: dark violet, with a light version, over soft glows in the colors of what's playing."
+description = "Black or white with coral playback indicators."
 
 [layout]
-backdrop = true
+backdrop = false

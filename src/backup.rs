@@ -377,7 +377,7 @@ mod tests {
 
         let mut lib = Saved::default();
         lib.liked.push(crate::deezer::Track { id: "dz:42".into(), title: "Kept song".into(), ..Default::default() });
-        lib.playlists.push(crate::app::LocalPlaylist { name: "Kept playlist".into(), tracks: lib.liked.clone(), ..Default::default() });
+        lib.playlists.push(crate::app::LocalPlaylist { name: "Kept playlist".into(), tracks: lib.liked.clone().into(), ..Default::default() });
         write_whole(&spare, ron::ser::to_string(&lib).unwrap().as_bytes()).unwrap();
         write_to(&lib, &backups.join("library-day-1.json")).unwrap();
 
@@ -390,7 +390,7 @@ mod tests {
             for path in [Some(main.as_path()), None] {
                 let (got, note) = load_from(None, path, &spare, &backups);
                 assert_eq!(got.liked, lib.liked, "recover likes with main {main_text:?}");
-                assert_eq!(got.playlists[0].tracks, lib.liked);
+                assert_eq!(got.playlists[0].tracks.as_slice(), lib.liked);
                 assert!(note.unwrap().contains("spare copy"));
             }
         }
@@ -398,7 +398,7 @@ mod tests {
         std::fs::write(&main, "").unwrap();
         let (got, note) = load_from(None, Some(&main), &spare, &backups);
         assert_eq!(got.liked, lib.liked, "the backup also works without a main storage key");
-        assert_eq!(got.playlists[0].tracks, lib.liked);
+        assert_eq!(got.playlists[0].tracks.as_slice(), lib.liked);
         assert!(note.unwrap().contains("restored the backup"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -411,7 +411,7 @@ mod tests {
         let bad = dir.join("library-day-2.json");
         let mut lib = Saved::default();
         lib.liked.push(crate::deezer::Track { id: "dz:42".into(), title: "Kept song".into(), ..Default::default() });
-        lib.playlists.push(crate::app::LocalPlaylist { name: "Kept playlist".into(), tracks: lib.liked.clone(), ..Default::default() });
+        lib.playlists.push(crate::app::LocalPlaylist { name: "Kept playlist".into(), tracks: lib.liked.clone().into(), ..Default::default() });
         write_to(&lib, &good).unwrap();
         // The list/counts reader recognizes this file, but its library is damaged.
         std::fs::write(&bad, br#"{"liked":[],"playlists":[],"profile":false}"#).unwrap();
@@ -421,7 +421,7 @@ mod tests {
         assert!(info(&bad).is_some() && read(&bad).is_err());
         let (got, note) = load_from(Some("damaged main save".into()), None, &dir.join("missing-spare.ron"), &dir);
         assert_eq!(got.liked, lib.liked, "a damaged newest backup must not hide an older working one");
-        assert_eq!(got.playlists[0].tracks, lib.liked);
+        assert_eq!(got.playlists[0].tracks.as_slice(), lib.liked);
         assert!(note.unwrap().contains("restored the backup"));
         assert!(bad.exists(), "keep the damaged backup for inspection");
         std::fs::remove_dir_all(dir).unwrap();

@@ -178,12 +178,12 @@ pub fn crop_dialog(app: &mut App, ctx: &egui::Context) {
         });
         ui.add_space(16.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let ok = egui::Button::new(RichText::new(tr("Use picture")).font(med(14.0)).color(Color32::WHITE)).fill(pal().accent).corner_radius(16).min_size(vec2(0.0, 34.0));
-            if ui.add_enabled(job.image.is_some(), ok).clicked() || (job.image.is_some() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            if super::dialog_button(ui, "Use picture", true, job.image.is_some()).clicked()
+                || (job.image.is_some() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            {
                 apply = true;
             }
-            let cancel = egui::Button::new(RichText::new(tr("Cancel")).font(med(14.0))).frame_when_inactive(false).corner_radius(16).min_size(vec2(0.0, 34.0));
-            if ui.add(cancel).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if super::dialog_button(ui, "Cancel", false, true).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 keep = false;
             }
         });

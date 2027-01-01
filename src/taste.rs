@@ -84,7 +84,7 @@ impl Taste {
             add(&x.artist.id, 0.05);
         }
         // Artists in your playlists: a song you put there counts, a few of them more.
-        for x in s.playlists.iter().flat_map(|p| &p.tracks) {
+        for x in s.playlists.iter().flat_map(|p| p.tracks.iter()) {
             add(&x.artist.id, 0.2);
         }
         for (id, w) in &s.taste_related {
@@ -108,7 +108,7 @@ impl Taste {
                 know(id, &v.title, &v.image);
             }
         }
-        for x in s.liked.iter().chain(&s.recent).chain(s.playlists.iter().flat_map(|p| &p.tracks)) {
+        for x in s.liked.iter().chain(&s.recent).chain(s.playlists.iter().flat_map(|p| p.tracks.iter())) {
             for a in std::iter::once(&x.artist).chain(&x.featured) {
                 know(&a.id, &a.name, &a.picture);
             }
@@ -402,7 +402,7 @@ mod tests {
         let now = 2_000_000_000;
         let mut s = Saved::default();
         let mut pl = crate::app::LocalPlaylist::default();
-        pl.tracks = vec![song("s", "Flying Dutchman", "7", "Bleood", 100)];
+        pl.tracks = vec![song("s", "Flying Dutchman", "7", "Bleood", 100)].into();
         s.playlists = vec![pl];
         let taste = Taste::build(&s, now);
         let mine = song("s", "Flying Dutchman", "7", "Bleood", 100);
@@ -414,7 +414,7 @@ mod tests {
         assert!(!taste.song_beats_artist("flying", &mine, &namesake));
         // Following the artist that was named keeps the artist on top.
         let mut s2 = Saved::default();
-        s2.playlists = vec![crate::app::LocalPlaylist { tracks: vec![mine.clone()], ..Default::default() }];
+        s2.playlists = vec![crate::app::LocalPlaylist { tracks: vec![mine.clone()].into(), ..Default::default() }];
         s2.followed_artists = vec![namesake.clone()];
         assert!(!Taste::build(&s2, now).song_beats_artist("flying dutchman", &mine, &namesake));
     }
@@ -424,7 +424,7 @@ mod tests {
         let now = 2_000_000_000;
         let mut s = Saved::default();
         let mut p = crate::app::LocalPlaylist::default();
-        p.tracks = vec![song("9", "Brag", "67859242", "ericdoa", 1)];
+        p.tracks = vec![song("9", "Brag", "67859242", "ericdoa", 1)].into();
         s.playlists = vec![p];
         let taste = Taste::build(&s, now);
         // Deezer's "eric" results don't have ericdoa.

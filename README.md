@@ -32,7 +32,7 @@
   &nbsp;·&nbsp; <a href="#community">Community</a>
 </p>
 
-<p align="center"><img src="assets/screenshot.png" alt="Pulse showing an album page, with its songs listed and one playing" width="900"></p>
+<p align="center"><img src="assets/screenshot.png" alt="Pulse with the player and playlists on the left and Liked Songs open" width="900"></p>
 
 <p align="center"><img src="assets/intro.gif" alt="Pulse's intro: five bars bounce to a beat, then one sweeps across the screen" width="426"><br>
 <sub>The intro Pulse plays when it opens. See it search and play on the <a href="https://listen2pulse.github.io/#features">website</a>, with sound.</sub></p>
@@ -92,6 +92,7 @@ written in Rust and drawn with DirectX 12, so it stays light enough to leave ope
 - No account needed for anything else. See [Accounts](#accounts)
 
 **Make it yours**
+- Keep playback controls on the left with your playlists or [move the player to the bottom](docs/desktop-design.md)
 - Five built-in **themes** (Default, Blossom, Dreary Mono, Lunar, Aurora), each with dark and light colors,
   some with soft glows in the colors of the song that's playing
 - Make your own themes: `color.ini`, a little CSS and a `theme.toml`. You can also use Spicetify
@@ -213,7 +214,7 @@ On Linux you'll also need the ALSA development headers (`sudo apt install libaso
 | `src/app.rs` | App logic: pages and history, the queue, shuffle and repeat, likes, playlists, saving |
 | `src/settings.rs` | Everything on the Settings page, and where Pulse keeps its files |
 | `src/i18n.rs` | Translations |
-| `src/ui.rs`, `src/ui/settings_page.rs` | Everything you see: sidebar, top bar, pages, player bar, settings, dialogs |
+| `src/ui.rs`, `src/ui/deck.rs`, `src/ui/settings_page.rs` | Navigation, pages, both player positions, settings and dialogs |
 | `src/widgets.rs` | Custom-drawn pieces: song rows, cards, sliders, buttons, accessibility helpers |
 | `src/theme.rs` | Fonts, the active theme, and the contrast check |
 | `src/themes.rs`, `assets/themes/` | The theme loader (color.ini, user.css, theme.toml) and the built-in themes |

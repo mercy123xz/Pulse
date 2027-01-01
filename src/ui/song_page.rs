@@ -1,5 +1,4 @@
-//! A song's own page, like Spotify's: big cover, play / like / download, the artist,
-//! credits, the artist's popular songs and the rest of the album.
+//! A song's credits, release and related tracks.
 
 use super::{Hero, hero, tracks_block, with_remote};
 use crate::app::{App, Page, Route};
@@ -7,7 +6,7 @@ use crate::deezer::{AlbumInfo, Credits, Track};
 use crate::i18n::tr;
 use crate::theme::*;
 use crate::widgets::*;
-use egui::{Align, CornerRadius, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use egui::{Align, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
 
 pub fn song_page(app: &mut App, ui: &mut Ui, id: &str) {
@@ -71,41 +70,24 @@ fn draw(app: &mut App, ui: &mut Ui, t: &Track, credits: Option<&Credits>, album:
     }
 
     // Play (the album from this song, so the music carries on), like, download, more.
-    let list: Vec<Track> = match album {
-        Some((_, tracks)) if tracks.iter().any(|x| x.id == t.id) => tracks.clone(),
-        _ => vec![t.clone()],
-    };
-    let start = list.iter().position(|x| x.id == t.id).unwrap_or(0);
-    let playing_this = app.is_playing() && app.current.as_ref().is_some_and(|c| c.id == t.id);
+    let current = app.current.as_ref().is_some_and(|c| c.id == t.id);
     let mut events = vec![];
     ui.horizontal(|ui| {
-        ui.set_min_height(56.0);
-        if play_button(ui, 56.0, playing_this).clicked() {
-            if playing_this {
+        if play_action(ui, current && app.is_playing(), current).clicked() {
+            if current {
                 app.toggle_play(&ctx);
+            } else if let Some((_, tracks)) = album && let Some(i) = tracks.iter().position(|x| x.id == t.id) {
+                app.play_list(tracks, i, &ctx);
             } else {
-                app.play_list(&list, start, &ctx);
+                app.play_list(std::slice::from_ref(t), 0, &ctx);
             }
         }
-        ui.add_space(6.0);
-        let liked = app.liked_ids.contains(&t.id);
-        let (font, col) = if liked { (filled_icon(26.0), pal().accent_soft) } else { (regular(26.0), pal().text_muted) };
-        let (r, heart) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
-        resp_selected(ui, &heart, liked, "Like");
-        paint_icon(ui.painter(), r.center(), icon::HEART, font, if heart.hot() && !liked { pal().text } else { col });
-        if heart.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if super::save_heart(ui, app.liked_ids.contains(&t.id)).clicked() {
             app.toggle_like(t, &ctx);
         }
-        if !crate::local::is_local(&t.id) {
-            let downloaded = app.is_downloaded(&t.id);
-            let col = if downloaded { pal().accent_soft } else { pal().text_muted };
-            let tip = if downloaded { tr("Downloaded") } else { tr("Download") };
-            if icon_button(ui, icon::ARROW_CIRCLE_DOWN, 26.0, col, tip).clicked() && !downloaded {
-                app.download(std::slice::from_ref(t), &ctx);
-            }
-        }
-        let names = app.playlist_names();
-        dots_menu(ui, 24.0, tr("More options"), |ui| {
+        super::download_control(app, ui, std::slice::from_ref(t));
+        dots_menu(ui, 20.0, tr("More options"), |ui| {
+            let names = app.playlist_names();
             let mcx = MenuCtx {
                 liked: app.liked_ids.contains(&t.id),
                 playlists: &names,
@@ -122,24 +104,7 @@ fn draw(app: &mut App, ui: &mut Ui, t: &Track, credits: Option<&Credits>, album:
     }
     ui.add_space(12.0);
 
-    // The artist, as a row you can click.
-    if t.has_artist_page() {
-        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 76.0), Sense::click());
-        if resp.hot() {
-            ui.painter().rect_filled(row, r_md(), pal().surface_hover);
-        }
-        let pic = Rect::from_min_size(row.min + vec2(10.0, 10.0), Vec2::splat(56.0));
-        let art = t.artist.picture.as_deref().or_else(|| top.first().and_then(|x| x.artist.picture.as_deref()));
-        artwork(ui, pic, art, CornerRadius::same(28));
-        paint_line(ui, pos2(pic.right() + 14.0, row.center().y - 18.0), &tr("Artist").to_uppercase(), semi(11.0), pal().text_muted, 300.0);
-        paint_line(ui, pos2(pic.right() + 14.0, row.center().y - 2.0), &t.artist.name, semi(16.0), pal().text, 300.0);
-        a11y(ui, &resp, egui::WidgetType::Button, || format!("{}: {}", tr("Artist"), t.artist.name));
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            app.open_artist(t, &ctx);
-        }
-        ui.add_space(8.0);
-    }
-
+    // The header already links each artist.
     // Credits
     if let Some(c) = credits
         && (!c.people.is_empty() || c.label.is_some())
@@ -147,7 +112,7 @@ fn draw(app: &mut App, ui: &mut Ui, t: &Track, credits: Option<&Credits>, album:
         section_title(ui, "Credits", None);
         let frame = egui::Frame::new().fill(pal().surface).corner_radius(r_lg()).inner_margin(16.0);
         frame.show(ui, |ui| {
-            ui.set_width(ui.available_width().min(560.0));
+            ui.set_width(ui.available_width().min(720.0));
             for (name, role) in &c.people {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(name).font(med(14.0)).color(pal().text));
@@ -186,6 +151,7 @@ fn draw(app: &mut App, ui: &mut Ui, t: &Track, credits: Option<&Credits>, album:
     if let Some((info, tracks)) = album {
         ui.add_space(8.0);
         let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::click());
+        a11y(ui, &resp, egui::WidgetType::Button, || info.title.clone());
         if resp.hot() {
             ui.painter().rect_filled(row, r_md(), pal().surface_hover);
         }
@@ -197,6 +163,6 @@ fn draw(app: &mut App, ui: &mut Ui, t: &Track, credits: Option<&Credits>, album:
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             app.navigate(Route::Album(info.id.clone()), &ctx);
         }
-        tracks_block(app, ui, "song_album", tracks);
+        super::album_tracks(app, ui, "song_album", tracks, &info.artist.name);
     }
 }
