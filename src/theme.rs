@@ -5,8 +5,26 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 
-/// All UI colors. Every text color meets WCAG AA (4.5:1) on the backgrounds it is drawn on,
-/// and white on `accent` is 5.7:1.
+/// Shared dimensions are in logical points. egui scales them once for the display.
+pub mod metrics {
+    pub const GUTTER: i8 = 24;
+    pub const GAP: f32 = 16.0;
+    pub const SECTION: f32 = 24.0;
+    pub const NAV_WIDTH: f32 = 224.0;
+    pub const DECK_MIN: f32 = 256.0;
+    pub const DECK_MAX: f32 = 320.0;
+    pub const DECK_INSET: i8 = 20;
+    pub const HEADER: f32 = 64.0;
+    pub const PLAYER: f32 = 88.0;
+    pub const CONTROL: f32 = 36.0;
+    pub const ICON_TARGET: f32 = 32.0;
+    pub const TITLE: f32 = 26.0;
+    pub const HEADING: f32 = 20.0;
+    pub const BODY: f32 = 14.0;
+    pub const META: f32 = 12.0;
+}
+
+/// Accent is a legible fill under white text. Accent_soft is its counterpart on the canvas.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
     pub bg: Color32,
@@ -30,36 +48,36 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
 }
 
 pub const DARK: Palette = Palette {
-    bg: rgb(11, 11, 14),
-    sidebar: rgb(15, 15, 19),
-    surface: rgb(22, 22, 27),
-    surface_hover: rgb(29, 29, 36),
-    surface_active: rgb(36, 36, 45),
-    border: rgb(44, 44, 54),
-    text: rgb(237, 237, 241),
-    text_muted: rgb(150, 150, 164),
-    text_faint: rgb(128, 128, 142),
-    accent: rgb(124, 58, 237),
-    accent_soft: rgb(167, 139, 250),
-    player: rgb(15, 15, 19),
+    bg: rgb(0, 0, 0),
+    sidebar: rgb(0, 0, 0),
+    surface: rgb(20, 20, 20),
+    surface_hover: rgb(32, 32, 32),
+    surface_active: rgb(43, 43, 43),
+    border: rgb(34, 34, 34),
+    text: rgb(250, 250, 250),
+    text_muted: rgb(180, 180, 180),
+    text_faint: rgb(152, 152, 152),
+    accent: rgb(189, 57, 41),
+    accent_soft: rgb(255, 120, 99),
+    player: rgb(16, 16, 16),
 };
 
 pub const LIGHT: Palette = Palette {
-    bg: rgb(250, 250, 252),
-    sidebar: rgb(243, 243, 247),
-    surface: rgb(255, 255, 255),
-    surface_hover: rgb(232, 232, 238),
-    surface_active: rgb(222, 222, 230),
-    border: rgb(212, 212, 222),
-    text: rgb(20, 20, 26),
-    text_muted: rgb(78, 78, 92),
-    text_faint: rgb(100, 100, 114),
-    accent: rgb(124, 58, 237),
-    accent_soft: rgb(109, 40, 217),
-    player: rgb(243, 243, 247),
+    bg: rgb(255, 255, 255),
+    sidebar: rgb(255, 255, 255),
+    surface: rgb(245, 245, 245),
+    surface_hover: rgb(237, 237, 237),
+    surface_active: rgb(224, 224, 224),
+    border: rgb(230, 230, 230),
+    text: rgb(21, 21, 21),
+    text_muted: rgb(84, 84, 84),
+    text_faint: rgb(99, 99, 99),
+    accent: rgb(179, 50, 34),
+    accent_soft: rgb(170, 43, 30),
+    player: rgb(250, 250, 250),
 };
 
-/// Text drawn on the always-dark banners (home greeting, page headers).
+/// Text over darkened photographs in full-bleed themes.
 pub const ON_DARK: Color32 = rgb(245, 245, 250);
 pub const ON_DARK_MUTED: Color32 = rgb(205, 205, 218);
 
@@ -75,7 +93,7 @@ pub const HIGH_CONTRAST: Palette = Palette {
     text: rgb(255, 255, 255),
     text_muted: rgb(220, 220, 220),
     text_faint: rgb(200, 200, 200),
-    accent: rgb(110, 40, 230),
+    accent: rgb(159, 36, 21),
     accent_soft: rgb(255, 214, 10),
     player: rgb(0, 0, 0),
 };
@@ -91,8 +109,8 @@ pub const HIGH_CONTRAST_LIGHT: Palette = Palette {
     text: rgb(0, 0, 0),
     text_muted: rgb(30, 30, 30),
     text_faint: rgb(50, 50, 50),
-    accent: rgb(90, 20, 200),
-    accent_soft: rgb(75, 0, 170),
+    accent: rgb(135, 23, 12),
+    accent_soft: rgb(115, 15, 6),
     player: rgb(255, 255, 255),
 };
 
@@ -240,6 +258,33 @@ pub fn r_lg() -> CornerRadius {
     CornerRadius::same(active().radius[2])
 }
 
+/// Keep authored square controls in square themes. Round action controls share one shape.
+pub fn control_radius() -> CornerRadius {
+    if active().radius[1] <= 4 { r_sm() } else { CornerRadius::same(18) }
+}
+
+/// A field edge needs more contrast than a divider that is only grouping content.
+pub fn control_edge() -> Color32 {
+    pal().border.lerp_to_gamma(pal().text, 0.16)
+}
+
+pub const DANGER_FILL: Color32 = Color32::from_rgb(181, 33, 44);
+
+pub fn danger_color() -> Color32 {
+    if is_light(pal()) { DANGER_FILL } else { Color32::from_rgb(255, 137, 137) }
+}
+
+pub fn play_colors() -> (Color32, Color32) {
+    let style = &parts().play_button;
+    let fill = style.fill.unwrap_or(pal().text);
+    let ink = style.color.unwrap_or_else(|| if style.fill.is_none() { pal().bg } else if is_bright(fill) { Color32::BLACK } else { Color32::WHITE });
+    (fill, ink)
+}
+
+fn is_bright(c: Color32) -> bool {
+    u32::from(c.r()) * 3 + u32::from(c.g()) * 6 + u32::from(c.b()) > 1450
+}
+
 pub fn is_light(p: &Palette) -> bool {
     let c = p.bg;
     (c.r() as u32 + c.g() as u32 + c.b() as u32) > 384
@@ -377,6 +422,46 @@ pub fn filled_icon(size: f32) -> FontId {
     FontId::new(size, icon_fill())
 }
 
+/// Keep large script fonts out of the executable and out of a Latin-only
+/// session. Windows installs these as optional language features. Request a
+/// fallback once per context and read the typeface away from the UI thread.
+#[cfg(windows)]
+pub fn ensure_script_font(ctx: &egui::Context, text: &str) {
+    use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+    if text.is_ascii() { return; }
+    let Some((name, files)) = text.chars().find_map(script_font) else { return };
+    let key = egui::Id::new(("script_font_requested", name));
+    let first = ctx.data_mut(|data| {
+        let requested = data.get_temp_mut_or(key, false);
+        !std::mem::replace(requested, true)
+    });
+    if !first { return; }
+    let ctx = ctx.clone();
+    let _ = std::thread::Builder::new().name("font-fallback".into()).spawn(move || {
+        let Some(windows) = std::env::var_os("WINDIR") else { return };
+        let dir = std::path::Path::new(&windows).join("Fonts");
+        for file in files {
+            let Ok(bytes) = std::fs::read(dir.join(file)) else { continue };
+            if skrifa::FontRef::from_index(&bytes, 0).is_err() { continue; }
+            let families = [FontFamily::Proportional, medium(), semibold(), bold()].into_iter()
+                .map(|family| InsertFontFamily { family, priority: FontPriority::Lowest }).collect();
+            ctx.add_font(FontInsert::new(name, FontData::from_owned(bytes), families));
+            ctx.request_repaint();
+            return;
+        }
+    });
+}
+
+#[cfg(windows)]
+fn script_font(ch: char) -> Option<(&'static str, &'static [&'static str])> {
+    match ch {
+        '\u{1100}'..='\u{11ff}' | '\u{3130}'..='\u{318f}' | '\u{ac00}'..='\u{d7af}' => Some(("Hangul", &["malgunsl.ttf", "malgun.ttf"])),
+        '\u{3040}'..='\u{30ff}' | '\u{ff66}'..='\u{ff9f}' => Some(("Kana", &["msgothic.ttc", "YuGothR.ttc"])),
+        '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' => Some(("Han", &["msyhl.ttc", "msyh.ttc", "msjh.ttc", "simsun.ttc"])),
+        _ => None,
+    }
+}
+
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let add = |fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]| {
@@ -428,10 +513,10 @@ pub fn install(ctx: &egui::Context) {
         style.spacing.scroll = egui::style::ScrollStyle::floating();
         style.spacing.scroll.bar_width = 8.0;
         style.interaction.selectable_labels = false;
-        style.text_styles.insert(egui::TextStyle::Body, regular(13.5));
+        style.text_styles.insert(egui::TextStyle::Body, regular(metrics::BODY));
         style.text_styles.insert(egui::TextStyle::Button, med(13.0));
-        style.text_styles.insert(egui::TextStyle::Small, regular(11.5));
-        style.text_styles.insert(egui::TextStyle::Heading, heavy(26.0));
+        style.text_styles.insert(egui::TextStyle::Small, regular(metrics::META));
+        style.text_styles.insert(egui::TextStyle::Heading, heavy(metrics::TITLE));
     });
 }
 
@@ -495,16 +580,17 @@ pub fn appear(ctx: &egui::Context, id: egui::Id, secs: f32) -> f32 {
 
 /// Makes `a` the active theme and restyles egui's built-in widgets to match.
 pub fn set_active(ctx: &egui::Context, a: Active) {
-    if *active() == a {
-        return;
+    // A fresh context still needs the styles when the requested palette equals the
+    // static fallback. Don't allocate another theme unless its values actually changed.
+    if *active() != a {
+        ACTIVE.store(Box::into_raw(Box::new(a)), Ordering::Relaxed);
     }
-    ACTIVE.store(Box::into_raw(Box::new(a)), Ordering::Relaxed);
     let p = pal();
     let light = is_light(p);
     let mut v = if light { Visuals::light() } else { Visuals::dark() };
     v.panel_fill = p.bg;
     v.window_fill = p.surface;
-    v.extreme_bg_color = p.surface;
+    v.extreme_bg_color = p.surface_hover;
     v.faint_bg_color = p.surface;
     v.override_text_color = Some(p.text);
     v.hyperlink_color = p.accent_soft;
@@ -533,7 +619,7 @@ pub fn set_active(ctx: &egui::Context, a: Active) {
         state.bg_stroke = Stroke::NONE;
         state.expansion = 0.0;
     }
-    w.inactive.fg_stroke = Stroke::new(1.0, p.text_muted);
+    w.inactive.fg_stroke = Stroke::new(1.0, p.text);
     w.hovered.fg_stroke = Stroke::new(1.0, p.text);
     w.active.fg_stroke = Stroke::new(1.0, p.text);
     w.open.fg_stroke = Stroke::new(1.0, p.text);

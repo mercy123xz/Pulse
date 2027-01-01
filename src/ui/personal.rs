@@ -1,7 +1,7 @@
-//! The personal parts: home page made from what you listen to, Orbits,
+//! The personal parts: home page made from what you listen to, artist mixes,
 //! your profile page, and the welcome screen where you make your profile.
 
-use super::{Hero, album_grid_visits, hero, open_and_play, page_title, tracks_block, with_remote};
+use super::{Hero, album_grid_visits, hero, open_and_play, tracks_block, with_remote};
 use crate::app::{App, Page, Place, Route, Visit, now_unix, top_artists};
 use crate::i18n::tr;
 use crate::theme::*;
@@ -9,209 +9,173 @@ use crate::widgets::*;
 use egui::{Align, Color32, CornerRadius, Layout, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use egui_phosphor::regular as icon;
 
-/// "Good evening, tacent" by the time of day.
-fn greeting(name: &str) -> String {
-    // Local hour isn't known without a time-zone library; the system clock offset is close enough.
-    let hour = crate::app::local_clock().1;
-    let part = match hour {
-        5..=11 => "Good morning",
-        12..=17 => "Good afternoon",
-        _ => "Good evening",
-    };
-    if name.is_empty() { tr(part).to_string() } else { format!("{}, {name}", tr(part)) }
+/// Keep one way back to each release. Old libraries can have a listening
+/// history but no album visits. Use the history to finish that first shelf.
+fn shelf(albums: &[Visit], visits: &[Visit], history: &[crate::deezer::Track], playing: Option<&str>) -> Vec<Visit> {
+    let mut items: Vec<Visit> = Vec::with_capacity(12);
+    for item in visits.iter().chain(albums) {
+        match &item.place {
+            Place::Artist(_) | Place::Mix(_) | Place::Liked => continue,
+            Place::Album(id) if playing == Some(id.as_str()) => continue,
+            _ => {}
+        }
+        if !items.iter().any(|v| v.place == item.place) {
+            items.push(item.clone());
+        }
+        if items.len() == 12 { return items; }
+    }
+    for song in history {
+        let Some(album) = &song.album else { continue };
+        if playing == Some(album.id.as_str()) || !crate::deezer::is_deezer_id(&album.id) { continue; }
+        if items.iter().any(|v| matches!(&v.place, Place::Album(id) if id == &album.id)) { continue; }
+        items.push(Visit {
+            place: Place::Album(album.id.clone()), title: album.title.clone(), subtitle: song.artist.name.clone(),
+            image: song.art_big().map(str::to_owned), round: false, count: 0, last: 0,
+        });
+        if items.len() == 12 { break; }
+    }
+    items
 }
 
-/// True when there's enough listening history to make the home page personal.
-pub fn has_history(app: &App) -> bool {
-    !app.saved.played_artists.is_empty() || !app.saved.liked.is_empty() || !app.saved.playlists.is_empty()
-}
-
-/// The home page: your shortcuts, Orbits, recent albums and pages, then discovery.
-pub fn home(app: &mut App, ui: &mut Ui) {
-    let ctx = ui.ctx().clone();
-    ui.add_space(12.0);
-    ui.label(RichText::new(greeting(&app.saved.profile.name)).font(heavy(28.0)).color(pal().text));
-    ui.add_space(12.0);
-
-    // ---- Quick tiles: Liked Songs, your playlists, recent albums (up to 8)
-    let mut tiles: Vec<(Place, String, Option<String>, &'static str)> = vec![];
-    if !app.saved.liked.is_empty() {
-        tiles.push((Place::Liked, tr("Liked Songs").to_string(), Some(LIKED_ART.to_owned()), icon::HEART));
-    }
-    for v in &app.saved.visits {
-        if tiles.len() >= 8 {
-            break;
-        }
-        if v.place != Place::Liked && !tiles.iter().any(|t| t.0 == v.place) {
-            tiles.push((v.place.clone(), v.title.clone(), v.image.clone(), icon::MUSIC_NOTES));
-        }
-    }
-    for (i, p) in app.saved.playlists.iter().enumerate() {
-        let place = Place::Yours(p.name.clone());
-        if tiles.len() < 8 && !tiles.iter().any(|t| t.0 == place) {
-            tiles.push((place, p.name.clone(), app.playlist_art(i), icon::PLAYLIST));
-        }
-    }
-    // Your playlists show their current picture, not the one from when you last opened them.
-    for t in tiles.iter_mut() {
-        if let Place::Yours(name) = &t.0
-            && let Some(i) = app.saved.playlists.iter().position(|p| p.name == *name)
-        {
-            t.2 = app.playlist_art(i);
-        }
-    }
-    for a in &app.saved.played_albums {
-        if tiles.len() < 8 && !tiles.iter().any(|t| t.0 == a.place) {
-            tiles.push((a.place.clone(), a.title.clone(), a.image.clone(), icon::VINYL_RECORD));
-        }
-    }
-    if !tiles.is_empty() {
-        let mut action = None;
-        let mut preview = None;
-        let gap = 8.0;
-        let cols = if ui.available_width() > 900.0 { 4 } else { 2 };
-        let w = (ui.available_width() - gap * (cols as f32 - 1.0)) / cols as f32;
-        for row in tiles.chunks(cols) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (place, title, art, glyph) in row {
-                    match quick_tile(ui, w, art.as_deref(), glyph, title, egui::Id::new(("tile", format!("{place:?}")))) {
-                        CardClick::Open => action = Some((place.clone(), false)),
-                        CardClick::Play => action = Some((place.clone(), true)),
-                        CardClick::Preview => preview = Some(place.clone()),
-                        CardClick::None => {}
+/// Returns whether anything personal precedes discovery on this page.
+pub fn home(app: &mut App, ui: &mut Ui) -> bool {
+    let playing = app.current.as_ref().and_then(|t| t.album.as_ref()).map(|a| a.id.as_str());
+    let recent = shelf(&app.saved.played_albums, &app.saved.visits, &app.saved.recent, playing);
+    let has_shelf = !recent.is_empty();
+    if has_shelf {
+        let cols = grid_columns(ui.available_width(), recent.len());
+        let end = recent.len().saturating_sub(cols);
+        let id = ui.id().with("release_shelf");
+        let mut start = ui.data(|d| d.get_temp::<usize>(id).unwrap_or(0)).min(end);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("Jump back in")).font(heavy(metrics::TITLE)));
+            if end > 0 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if ui.add_enabled_ui(start < end, |ui| icon_button(ui, icon::CARET_RIGHT, 18.0, pal().text, tr("Next releases"))).inner.clicked() {
+                        start = (start + cols).min(end);
                     }
-                }
-            });
-            ui.add_space(gap);
-        }
-        if let Some(route) = preview.and_then(|p| app.route_for(&p)) {
-            app.preload(route, &ctx);
-        }
-        if let Some((place, play)) = action
-            && let Some(route) = app.route_for(&place)
-        {
-            if play { open_and_play(app, route, &ctx) } else { app.navigate(route, &ctx) }
-        }
-    }
-
-    // ---- Orbits: a mix around each of the artists you play most
-    let top: Vec<Visit> = top_artists(&app.saved.played_artists, now_unix()).into_iter().take(6).cloned().collect();
-    if !top.is_empty() {
-        ui.add_space(12.0);
-        section_title(ui, "Your Orbits", None);
-        ui.label(RichText::new(tr("Mixes that circle the artists you play most")).font(regular(12.5)).color(pal().text_muted));
-        ui.add_space(4.0);
-        let mut action = None;
-        let mut preview = None;
-        let labels: Vec<String> = top.iter().map(|a| orbit_title(&a.title)).collect();
-        let items: Vec<(usize, &Visit)> = top.iter().enumerate().collect();
-        card_grid(ui, &items, Some(1), |ui, w, (i, a)| {
-            let sub = format!("{} {}", a.title, tr("and similar artists"));
-            let info =
-                CardInfo { id: egui::Id::new(("mix", *i)), art: a.image.as_deref(), title: &labels[*i], subtitle: sub, round: false, badge: Some(tr("Orbit")) };
-            if let Place::Artist(id) = &a.place {
-                match card(ui, w, &info) {
-                    CardClick::Open => action = Some((id.clone(), false)),
-                    CardClick::Play => action = Some((id.clone(), true)),
-                    CardClick::Preview => preview = Some(id.clone()),
-                    CardClick::None => {}
-                }
+                    if ui.add_enabled_ui(start > 0, |ui| icon_button(ui, icon::CARET_LEFT, 18.0, pal().text, tr("Previous releases"))).inner.clicked() {
+                        start = start.saturating_sub(cols);
+                    }
+                    ui.data_mut(|d| d.insert_temp(id, start));
+                });
             }
         });
-        if let Some(id) = preview {
-            app.preload(Route::Mix(id), &ctx);
-        }
-        match action {
-            Some((id, false)) => app.navigate(Route::Mix(id), &ctx),
-            Some((id, true)) => open_and_play(app, Route::Mix(id), &ctx),
-            None => {}
-        }
+        ui.add_space(10.0);
+        album_grid_visits(app, ui, &recent[start..(start + cols).min(recent.len())], Some(1));
     }
 
-    // ---- Jump back in: albums and artists you played lately
-    let mut jump: Vec<Visit> = vec![];
-    let (mut al, mut ar) = (app.saved.played_albums.iter(), app.saved.played_artists.iter());
-    while jump.len() < 12 {
-        let a = al.next();
-        let b = if jump.len() % 3 == 2 { ar.next() } else { None };
-        if a.is_none() && b.is_none() && ar.len() == 0 {
-            break;
+    let artists = top_artists(&app.saved.played_artists, now_unix());
+    let artists: Vec<Visit> = artists.into_iter().take(6).cloned().collect();
+    let has_mixes = !artists.is_empty();
+    let has_likes = !app.saved.liked.is_empty();
+    let split = has_mixes && has_likes && ui.available_width() >= 620.0;
+    let gap = 2.0 * metrics::GAP;
+    let w = ui.available_width();
+    let mix_w = if split { ((w - gap) * 0.40).round() } else { w };
+    let mut action = None;
+    if has_mixes {
+        let columns = if split { 1 } else { ((w + metrics::GAP) / 288.0).floor().clamp(1.0, 3.0) as usize };
+        let row_w = (mix_w - metrics::GAP * (columns - 1) as f32) / columns as f32;
+        let mut draw_mixes = |ui: &mut Ui| {
+            ui.set_width(mix_w);
+            if has_shelf { section_title(ui, "Artist mixes", None); }
+            else { super::page_title(ui, "Artist mixes", None); }
+            ui.spacing_mut().item_spacing = vec2(metrics::GAP, 0.0);
+            for row in artists.chunks(columns) {
+                ui.horizontal(|ui| {
+                    for artist in row {
+                        let Place::Artist(id) = &artist.place else { continue };
+                        let click = mix_row(ui, row_w, artist);
+                        if !matches!(click, CardClick::None) { action = Some((Route::Mix(id.clone()), click)); }
+                    }
+                });
+            }
+        };
+        if split {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.vertical(&mut draw_mixes);
+                ui.vertical(|ui| {
+                    ui.set_width(w - mix_w - gap);
+                    liked_preview(app, ui, has_shelf);
+                });
+            });
+        } else {
+            ui.vertical(&mut draw_mixes);
         }
-        jump.extend(a.cloned());
-        jump.extend(b.cloned());
-        if a.is_none() && b.is_none() {
-            jump.extend(ar.next().cloned());
+    }
+    if has_likes && !split { liked_preview(app, ui, has_shelf || has_mixes); }
+    if let Some((route, click)) = action {
+        let ctx = ui.ctx().clone();
+        match click {
+            CardClick::Open => app.navigate(route, &ctx),
+            CardClick::Play => open_and_play(app, route, &ctx),
+            CardClick::Preview => app.preload(route, &ctx),
+            CardClick::None => {}
         }
     }
-    if !jump.is_empty() {
-        section_title(ui, "Jump back in", None);
-        album_grid_visits(app, ui, &jump, Some(1));
-    }
-
-    // ---- Recents: pages you opened
-    let recents: Vec<Visit> = app.saved.visits.iter().take(12).cloned().collect();
-    if !recents.is_empty() {
-        section_title(ui, "Recents", None);
-        album_grid_visits(app, ui, &recents, Some(1));
-    }
-    ui.add_space(8.0);
+    has_shelf || has_mixes || has_likes
 }
 
-/// A wide shortcut tile (picture + name), like Spotify's top-of-home grid.
-fn quick_tile(ui: &mut Ui, w: f32, art: Option<&str>, glyph: &str, title: &str, id: egui::Id) -> CardClick {
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
-    a11y(ui, &resp, egui::WidgetType::Button, || title.to_owned());
-    focus_ring(ui, &resp);
-    // Pointing at the play button on top still counts (see `widgets::card`).
-    let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
-    let fill = if hovered && hover_fx() { pal().surface_active } else { pal().surface_hover };
-    ui.painter().rect_filled(rect, r_md(), fill);
-    let art_rect = Rect::from_min_size(rect.min, Vec2::splat(56.0));
-    let r = CornerRadius { nw: r_md().nw, sw: r_md().sw, ne: 0, se: 0 };
-    if art.is_some() {
-        artwork(ui, art_rect, art, r);
-    } else {
-        ui.painter().rect_filled(art_rect, r, pal().accent);
-        vgradient(ui, art_rect, Color32::from_white_alpha(40), Color32::TRANSPARENT);
-        paint_icon(ui.painter(), art_rect.center(), glyph, filled_icon(24.0), Color32::WHITE);
+fn liked_preview(app: &mut App, ui: &mut Ui, after_section: bool) {
+    if !after_section {
+        super::page_title(ui, "Liked Songs", None);
+    } else if section_title(ui, "Liked Songs", Some("See all")) {
+        app.navigate(Route::Liked, &ui.ctx().clone());
+        return;
     }
-    let text_w = w - 56.0 - 64.0;
-    paint_line(ui, pos2(art_rect.right() + 12.0, rect.center().y - 9.0), title, semi(13.5), pal().text, text_w);
-    let mut out = if resp.clicked() {
-        CardClick::Open
-    } else if hover_intent(ui, id, hovered) {
-        CardClick::Preview
-    } else {
-        CardClick::None
-    };
-    let t = ui.ctx().animate_bool(id.with("hover"), hovered);
-    if t > 0.0 {
-        let c = pos2(rect.right() - 26.0, rect.center().y);
-        let b = ui.interact(Rect::from_center_size(c, Vec2::splat(36.0)), id.with("play"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        a11y(ui, &b, egui::WidgetType::Button, || format!("Play {title}"));
-        let pb = &parts().play_button;
-        ui.painter().circle_filled(c, 17.0, pb.fill.unwrap_or(pal().accent).gamma_multiply(t));
-        paint_icon(ui.painter(), c, icon::PLAY, filled_icon(14.0), pb.color.unwrap_or(Color32::WHITE).gamma_multiply(t));
-        if b.clicked() {
-            out = CardClick::Play;
+    let tracks = app.liked_snapshot();
+    super::tracks_block_ex(app, ui, "home_liked", &tracks[..tracks.len().min(6)], true);
+}
+
+/// Artist portraits on record labels distinguish mixes from album sleeves.
+/// Open and play are separate keyboard targets.
+fn mix_row(ui: &mut Ui, width: f32, artist: &Visit) -> CardClick {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
+    let id = resp.id.with("play_mix");
+    let play = Rect::from_center_size(rect.right_center() - vec2(22.0, 0.0), Vec2::splat(metrics::CONTROL));
+    let button = ui.interact(play, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hot = resp.hovered() || button.hovered();
+    if hot && hover_fx() {
+        ui.painter().rect_filled(rect, r_md(), pal().surface_hover);
+    }
+    a11y(ui, &resp, egui::WidgetType::Button, || mix_title(&artist.title));
+    a11y(ui, &button, egui::WidgetType::Button, || format!("{} {}", tr("Play"), mix_title(&artist.title)));
+    if ui.is_rect_visible(rect) {
+        let center = rect.left_center() + vec2(24.0, 0.0);
+        let p = ui.painter();
+        p.circle_filled(center, 23.0, Color32::from_gray(9));
+        for radius in [20.0, 22.5] {
+            p.circle_stroke(center, radius, Stroke::new(1.0, Color32::from_gray(59)));
         }
+        let cover = Rect::from_center_size(center, Vec2::splat(36.0));
+        if artist.image.is_some() {
+            artwork(ui, cover, artist.image.as_deref(), CornerRadius::same(18));
+        } else {
+            artist_monogram(ui, cover, &artist.title, CornerRadius::same(18));
+        }
+        let x = center.x + 36.0;
+        let g = one_line(ui, &artist.title, semi(metrics::BODY), pal().text, play.left() - x - 6.0);
+        p.galley(pos2(x, center.y - g.size().y / 2.0), g, pal().text);
+        let (fill, ink) = if button.hot() || button.has_focus() { play_colors() } else { (pal().surface, pal().text_muted) };
+        p.circle_filled(play.center(), 16.0, fill);
+        paint_icon(p, play.center(), icon::PLAY, filled_icon(14.0), ink);
     }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    out
+    if button.on_hover_text(tr("Play")).clicked() { return CardClick::Play; }
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() { return CardClick::Open; }
+    if hover_intent(ui, id, hot) { CardClick::Preview } else { CardClick::None }
 }
 
-/// "Lil Baby Orbit": a mix built around one artist.
-pub fn orbit_title(artist: &str) -> String {
-    tr("{} Orbit").replace("{}", artist)
+/// Use the same name from Home, search and artist pages.
+pub fn mix_title(artist: &str) -> String {
+    if artist.is_empty() { tr("Artist mix").into() } else { tr("{} mix").replace("{}", artist) }
 }
 
-/// An Orbit page.
 pub fn mix_page(app: &mut App, ui: &mut Ui, artist_id: &str) {
     let place = Place::Artist(artist_id.to_string());
     let seed = app.saved.played_artists.iter().find(|a| a.place == place).cloned();
-    // One of the artists you play most: it's their Orbit. Anyone else: their radio.
-    let orbit = top_artists(&app.saved.played_artists, now_unix()).iter().take(6).any(|a| a.place == place);
     let artist_id = artist_id.to_string();
     with_remote(app, ui, |app, ui, page| {
         let Page::Tracks(tracks) = page else { return };
@@ -219,14 +183,13 @@ pub fn mix_page(app: &mut App, ui: &mut Ui, artist_id: &str) {
         let from_songs = tracks.iter().find(|t| t.artist.id == artist_id).map(|t| (t.artist.name.clone(), t.artist.picture.clone()));
         let name = seed.as_ref().map(|s| s.title.clone()).or_else(|| from_songs.as_ref().map(|f| f.0.clone())).unwrap_or_default();
         let image = seed.as_ref().and_then(|s| s.image.clone()).or_else(|| from_songs.and_then(|f| f.1));
-        let (kind, title) = if orbit { (tr("Orbit"), orbit_title(&name)) } else { (tr("Radio"), tr("{} Radio").replace("{}", &name)) };
-        let n = tracks.len();
-        let sub = format!("{name} {} · {n} {}", tr("and similar artists"), tr(if n == 1 { "song" } else { "songs" }));
-        hero(
-            ui,
-            &Hero { editable: false, kind, title: &title, subtitle: &sub, art: image.as_deref(), glyph: icon::PLANET, round: false, banner: None, links: &[] },
-        );
-        app.note_visit(Place::Mix(artist_id.clone()), &title, if orbit { "Orbit" } else { "Radio" }, image.as_deref(), false);
+        let title = mix_title(&name);
+        let sub = format!("{} · {}", super::song_count(tracks.len()), super::total_time(tracks));
+        hero(ui, &Hero {
+            editable: false, kind: "Playlist", title: &title, subtitle: &sub, art: image.as_deref(),
+            glyph: icon::VINYL_RECORD, round: true, banner: None, links: &[],
+        });
+        app.note_visit(Place::Mix(artist_id.clone()), &title, "Artist mix", image.as_deref(), true);
         let ctx = ui.ctx().clone();
         super::autoplay_page(app, &ctx, tracks);
         super::action_row(app, ui, tracks);
@@ -241,10 +204,10 @@ pub fn avatar(ui: &Ui, rect: Rect, app: &App) {
     match &p.picture {
         Some(pic) => artwork(ui, rect, Some(&crate::settings::file_uri(pic)), r),
         None => {
-            ui.painter().circle_filled(rect.center(), rect.width() / 2.0, pal().accent);
+            ui.painter().circle_filled(rect.center(), rect.width() / 2.0, pal().surface_active);
             let letter = p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| icon::USER.to_string());
             let font = if p.name.is_empty() { regular(rect.width() * 0.5) } else { heavy(rect.width() * 0.45) };
-            paint_icon(ui.painter(), rect.center(), letter, font, Color32::WHITE);
+            paint_icon(ui.painter(), rect.center(), letter, font, pal().text);
         }
     }
 }
@@ -252,26 +215,25 @@ pub fn avatar(ui: &Ui, rect: Rect, app: &App) {
 /// Your profile page.
 pub fn profile_page(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    ui.add_space(8.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 232.0), Sense::hover());
-    ui.painter().rect_filled(rect, r_lg(), Color32::from_rgb(14, 13, 20).lerp_to_gamma(pal().accent, 0.18));
-    vgradient(ui, rect.shrink(1.0), pal().accent.gamma_multiply(0.25), Color32::TRANSPARENT);
-    let pic = Rect::from_min_size(pos2(rect.left() + 24.0, rect.center().y - 92.0), Vec2::splat(184.0));
-    ui.painter().add(egui::Shadow { offset: [0, 10], blur: 28, spread: 0, color: Color32::from_black_alpha(110) }.as_shape(pic, CornerRadius::same(92)));
+    let size = if ui.available_width() < 760.0 { 96.0 } else { 112.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size), Sense::hover());
+    let pic = Rect::from_min_size(rect.min, Vec2::splat(size));
     avatar(ui, pic, app);
-    let edit = ui.interact(pic, egui::Id::new("profile_pic"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let edit = ui.interact(pic, egui::Id::new("profile_pic"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Edit profile"));
+    a11y(ui, &edit, egui::WidgetType::Button, || tr("Edit profile").to_owned());
     if edit.hot() {
-        ui.painter().circle_filled(pic.center(), 92.0, Color32::from_black_alpha(140));
-        paint_icon(ui.painter(), pic.center(), icon::PENCIL_SIMPLE, regular(40.0), Color32::WHITE);
+        ui.painter().circle_filled(pic.center(), size / 2.0, Color32::from_black_alpha(155));
+        paint_icon(ui.painter(), pic.center(), icon::PENCIL_SIMPLE, regular(28.0), Color32::WHITE);
     }
-    let tx = pic.right() + 28.0;
-    let tw = rect.right() - tx - 24.0;
+    let tx = pic.right() + metrics::GAP;
+    let tw = rect.right() - tx;
     let p = app.saved.profile.clone();
-    paint_line(ui, pos2(tx, pic.bottom() - 112.0), &tr("Profile").to_uppercase(), semi(11.5), ON_DARK_MUTED, tw);
-    let name = if p.name.is_empty() { tr("Your profile").to_string() } else { p.name.clone() };
-    let g = one_line(ui, &name, heavy(52.0), ON_DARK, tw);
-    let name_rect = Rect::from_min_size(pos2(tx, pic.bottom() - 30.0 - g.size().y), g.size());
-    ui.painter().galley(name_rect.min, g, ON_DARK);
+    let name = if p.name.is_empty() { tr("Your profile") } else { &p.name };
+    let g = one_line(ui, name, heavy(metrics::TITLE), pal().text, tw);
+    let name_rect = Rect::from_min_size(pos2(tx, rect.center().y - g.size().y / 2.0), g.size());
+    paint_line(ui, pos2(tx, name_rect.top() - 22.0), tr("Profile"), med(metrics::META), pal().text_muted, tw);
+    ui.painter().galley(name_rect.min, g, pal().text);
     let n_pl = app.saved.playlists.len();
     let since = if p.created > 0 {
         format!(" · {} {}", tr("Member since"), fmt_added(p.created, u64::MAX / 2).rsplit(' ').next().unwrap_or(""))
@@ -280,15 +242,17 @@ pub fn profile_page(app: &mut App, ui: &mut Ui) {
     };
     let badge = if crate::account::session().is_some_and(|s| s.supporter) { format!(" · {} {}", icon::STAR, tr("Early supporter")) } else { String::new() };
     let stats = format!("{n_pl} {} · {} {}{since}{badge}", tr(if n_pl == 1 { "playlist" } else { "playlists" }), app.saved.liked.len(), tr("liked songs"));
-    paint_line(ui, pos2(tx, pic.bottom() - 20.0), &stats, regular(13.5), ON_DARK_MUTED, tw);
-    let name_click = ui.interact(name_rect, egui::Id::new("profile_name"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
+    paint_line(ui, pos2(tx, name_rect.bottom() + 4.0), &stats, regular(metrics::BODY), pal().text_muted, tw);
+    let name_click = ui.interact(name_rect, egui::Id::new("profile_name"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tr("Edit profile"));
+    a11y(ui, &name_click, egui::WidgetType::Button, || format!("{} · {name}", tr("Edit profile")));
     if edit.clicked() || name_click.clicked() {
         app.profile_editing = Some(ProfileForm::from(&p));
     }
-    ui.add_space(18.0);
+    ui.add_space(metrics::GAP - ui.spacing().item_spacing.y);
 
     let account = crate::account::session();
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ghost_button(ui, icon::PENCIL_SIMPLE, "Edit profile").clicked() {
             app.profile_editing = Some(ProfileForm::from(&p));
         }
@@ -371,7 +335,6 @@ pub fn profile_page(app: &mut App, ui: &mut Ui) {
         }
         tracks_block(app, ui, "profile_recent", &recent);
     }
-    let _ = page_title;
 }
 
 /// The profile form (welcome screen and "Edit profile").
@@ -420,8 +383,7 @@ pub fn profile_dialog(app: &mut App, ctx: &egui::Context) {
         if form.welcome {
             ui.vertical_centered(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(56.0), Sense::hover());
-                ui.painter().rect_filled(r, CornerRadius::same(14), pal().accent);
-                paint_icon(ui.painter(), r.center(), icon::WAVEFORM, filled_icon(30.0), Color32::WHITE);
+                pulse_mark(ui.painter(), r.center(), 44.0, pal().accent_soft);
                 ui.add_space(8.0);
                 ui.label(RichText::new(tr("Welcome to Pulse")).font(heavy(24.0)).color(pal().text));
                 ui.label(
@@ -516,13 +478,11 @@ pub fn profile_dialog(app: &mut App, ctx: &egui::Context) {
         ui.add_space(20.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let label = if form.welcome { tr("Create profile") } else { tr("Save") };
-            let primary = egui::Button::new(RichText::new(label).font(med(14.0)).color(Color32::WHITE)).fill(pal().accent).corner_radius(16).min_size(vec2(84.0, 34.0));
-            if ui.add_enabled(problem.is_none(), primary).clicked() {
+            if super::dialog_button(ui, label, true, problem.is_none()).clicked() {
                 save = true;
             }
             let cancel = if form.welcome { tr("Later") } else { tr("Cancel") };
-            let secondary = egui::Button::new(RichText::new(cancel).font(med(14.0))).frame_when_inactive(false).corner_radius(16).min_size(vec2(0.0, 34.0));
-            if ui.add(secondary).clicked() || (!cropping && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+            if super::dialog_button(ui, cancel, false, true).clicked() || (!cropping && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
                 keep = false;
                 if form.welcome {
                     app.saved.profile.skipped = true;
@@ -550,6 +510,23 @@ pub fn profile_dialog(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_shelf_skips_duplicates_and_the_current_album() {
+        use super::*;
+        use crate::deezer::{AlbumRef, Track};
+        let songs: Vec<_> = (0..20).map(|id| Track {
+            album: Some(AlbumRef { id: id.to_string(), title: format!("Album {id}") }),
+            ..Track::default()
+        }).collect();
+        let visits = shelf(&[], &[], &songs, None);
+        assert_eq!(visits.len(), 12);
+        let list = shelf(&visits[..2], &visits[..1], &songs, Some("0"));
+        assert_eq!(list.len(), 12);
+        assert_eq!(list[0].place, Place::Album("1".to_string()));
+        assert!(!list.iter().any(|v| v.place == Place::Album("0".to_string())));
+        assert_eq!(list[11].place, Place::Album("12".to_string()));
+    }
+
     #[test]
     fn usernames() {
         assert!(super::check_name("tacent").is_ok());

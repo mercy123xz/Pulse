@@ -77,14 +77,14 @@ fn draw(app: &mut App, ui: &mut Ui) {
     };
 
     // Cover, then the song, then the three buttons at the right.
-    let art = Rect::from_min_size(pos2(full.left() + 10.0, full.center().y - 26.0), Vec2::splat(52.0));
-    artwork(ui, art, t.art_small(), CornerRadius::same(7));
+    let art = Rect::from_min_size(pos2(full.left() + 12.0, full.center().y - 24.0), Vec2::splat(48.0));
+    artwork(ui, art, t.art_small(), r_sm());
     let controls_c = pos2(full.right() - 62.0, full.center().y);
-    let tx = art.right() + 10.0;
-    let tw = controls_c.x - 48.0 - tx;
-    paint_line(ui, pos2(tx, full.center().y - 18.0), &t.title, semi(13.0), pal().text, tw);
+    let tx = art.right() + 12.0;
+    let tw = controls_c.x - 56.0 - tx;
+    paint_line(ui, pos2(tx, full.center().y - 18.0), &t.title, semi(metrics::BODY), pal().text, tw);
     // Optionally the line being sung instead of the artists (synced lyrics only).
-    let pos = if app.needs_load { 0.0 } else { app.audio.position().as_secs_f32() };
+    let pos = app.playhead_seconds();
     let mut second = t.all_artists();
     let mut second_col = pal().text_muted;
     if app.saved.settings.mini_lyrics
@@ -102,16 +102,17 @@ fn draw(app: &mut App, ui: &mut Ui) {
             second_col = pal().accent_soft;
         }
     }
-    paint_line(ui, pos2(tx, full.center().y + 1.0), &second, regular(11.5), second_col, tw);
+    paint_line(ui, pos2(tx, full.center().y + 1.0), &second, regular(metrics::META), second_col, tw);
 
     let playing = app.is_playing();
     let button = |ui: &Ui, c: Pos2, glyph: &str, name: &str, main: bool| -> bool {
-        let r = Rect::from_center_size(c, Vec2::splat(if main { 32.0 } else { 26.0 }));
+        let r = Rect::from_center_size(c, Vec2::splat(metrics::ICON_TARGET));
         let resp = ui.interact(r, ui.id().with(("mini_btn", name)), Sense::click());
-        a11y(ui, &resp, egui::WidgetType::Button, || name.to_owned());
+        a11y(ui, &resp, egui::WidgetType::Button, || tr(name).to_owned());
         if main {
-            ui.painter().circle_filled(c, 15.0, if resp.hot() { pal().text.gamma_multiply(0.85) } else { pal().text });
-            paint_icon(ui.painter(), c, glyph, filled_icon(14.0), pal().bg);
+            let (fill, ink) = play_colors();
+            ui.painter().circle_filled(c, 16.0, if resp.hot() { fill.lerp_to_gamma(ink, 0.12) } else { fill });
+            paint_icon(ui.painter(), c, glyph, filled_icon(14.0), ink);
         } else {
             if resp.hot() {
                 ui.painter().circle_filled(c, 13.0, pal().surface_hover);
@@ -131,7 +132,7 @@ fn draw(app: &mut App, ui: &mut Ui) {
     }
 
     // A thin progress line along the bottom.
-    let frac = (pos / t.duration.max(1) as f32).clamp(0.0, 1.0);
+    let frac = (pos / app.current_length().max(1) as f32).clamp(0.0, 1.0);
     let line = Rect::from_min_max(pos2(full.left() + 12.0, full.bottom() - 5.0), pos2(full.right() - 12.0, full.bottom() - 3.0));
     ui.painter().rect_filled(line, CornerRadius::same(1), pal().surface_active);
     ui.painter().rect_filled(Rect::from_min_max(line.min, pos2(line.left() + line.width() * frac, line.bottom())), CornerRadius::same(1), pal().accent_soft);
@@ -141,16 +142,14 @@ fn draw(app: &mut App, ui: &mut Ui) {
 
 /// A small × in the corner while the pointer is over the window.
 fn close_button(app: &mut App, ui: &Ui, full: Rect) {
-    if !ui.rect_contains_pointer(full) {
-        return;
-    }
-    let r = Rect::from_center_size(pos2(full.right() - 11.0, full.top() + 11.0), Vec2::splat(16.0));
+    let r = Rect::from_center_size(pos2(full.right() - 11.0, full.top() + 11.0), Vec2::splat(20.0));
     let resp = ui.interact(r, ui.id().with("mini_close"), Sense::click());
     a11y(ui, &resp, egui::WidgetType::Button, || tr("Close mini player").to_owned());
+    if !ui.rect_contains_pointer(full) && !resp.has_focus() { return; }
     if resp.hot() {
-        ui.painter().circle_filled(r.center(), 8.0, pal().surface_active);
+        ui.painter().circle_filled(r.center(), 9.0, pal().surface_active);
     }
-    paint_icon(ui.painter(), r.center(), icon::X, regular(10.0), pal().text_muted);
+    paint_icon(ui.painter(), r.center(), icon::X, regular(12.0), pal().text_muted);
     if resp.on_hover_text(tr("Close mini player")).clicked() {
         app.saved.settings.mini_open = false;
     }

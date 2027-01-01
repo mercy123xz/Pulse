@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 // Navigation
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Route {
     Home,
     Charts,
@@ -114,7 +114,7 @@ pub enum Remote {
 }
 
 /// Somewhere you went or something you played, for the home page.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Place {
     Album(String),
     Artist(String),
@@ -180,7 +180,9 @@ pub enum Repeat {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LocalPlaylist {
     pub name: String,
-    pub tracks: Vec<Track>,
+    /// The UI borrows a stable song list for the duration of each frame.
+    /// Serde writes the same array of tracks as a Vec, including in backups.
+    pub tracks: Arc<Vec<Track>>,
     /// Your own cover picture (a copy kept in Pulse's data folder).
     #[serde(default)]
     pub cover: Option<std::path::PathBuf>,
@@ -210,6 +212,10 @@ pub fn added_in_order(tracks: &[Track], newest: u64) -> HashMap<String, u64> {
 }
 
 impl LocalPlaylist {
+    fn tracks_mut(&mut self) -> &mut Vec<Track> {
+        Arc::make_mut(&mut self.tracks)
+    }
+
     /// Playlists from before `added_in_order` gave all their songs the same time, so
     /// "Recently added" did nothing. Spreads those out in list order.
     pub fn spread_tied_added(&mut self) {
@@ -227,7 +233,7 @@ impl LocalPlaylist {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.name.hash(&mut h);
-        for t in &self.tracks {
+        for t in self.tracks.iter() {
             t.id.hash(&mut h);
             t.title.hash(&mut h);
         }
@@ -473,7 +479,7 @@ pub struct Saved {
     pub followed_artists: Vec<deezer::ArtistInfo>,
     /// "Pick artists you like" was shown (or wasn't needed: you already had a history).
     pub artists_picked: bool,
-    /// The first-launch intro played; later launches say "Welcome back".
+    /// The first-launch intro has finished or been skipped.
     pub intro_seen: bool,
     /// First-time setup was finished (or wasn't needed: Pulse was in use before it existed).
     pub setup_done: bool,
@@ -1063,6 +1069,21 @@ mod liked_snapshot_tests {
     use super::*;
 
     #[test]
+    fn playlist_frames_share_songs_and_are_stable_during_edits() {
+        let mut playlist = LocalPlaylist::default();
+        playlist.tracks_mut().push(Track { id: "first".into(), ..Default::default() });
+        let frame = playlist.tracks.clone();
+        assert!(Arc::ptr_eq(&frame, &playlist.tracks));
+        let saved = serde_json::to_value(&playlist).unwrap();
+        assert_eq!(saved["tracks"], serde_json::to_value(frame.as_slice()).unwrap());
+        let restored: LocalPlaylist = serde_json::from_value(saved).unwrap();
+        assert_eq!(frame, restored.tracks);
+        playlist.tracks_mut().clear();
+        assert_eq!(frame[0].id, "first");
+        assert!(playlist.tracks.is_empty());
+    }
+
+    #[test]
     fn snapshot_is_reused_until_library_changes() {
         let mut cache = LikedSnapshot::default();
         let mut tracks = vec![Track { id: "one".into(), title: "First".into(), ..Default::default() }];
@@ -1079,6 +1100,20 @@ mod liked_snapshot_tests {
     }
 }
 
+/// A silent slider and the mute button describe the same state, including
+/// a zero-volume session restored from disk. Keep unmuting at a low level.
+fn volume_toggle(current: f32, previous: Option<f32>) -> f32 {
+    if current > 0.0 { 0.0 } else { previous.filter(|v| *v > 0.0).unwrap_or(0.05) }
+}
+
+#[test]
+fn mute_returns_from_silence_on_the_first_press() {
+    assert_eq!(volume_toggle(0.35, None), 0.0);
+    assert_eq!(volume_toggle(0.0, Some(0.35)), 0.35);
+    assert_eq!(volume_toggle(0.0, Some(0.01)), 0.01);
+    assert_eq!(volume_toggle(0.0, None), 0.05);
+}
+
 pub struct App {
     pub audio: AudioEngine,
     pub saved: Saved,
@@ -1087,6 +1122,8 @@ pub struct App {
 
     // navigation
     pub route: Route,
+    /// A card's Play action belongs to this visit only. Leaving cancels it.
+    pub play_when_ready: Option<Route>,
     back: Vec<Route>,
     forward: Vec<Route>,
     pub cache: HashMap<String, Remote>,
@@ -1282,7 +1319,7 @@ pub struct App {
     pub profile_editing: Option<crate::ui::ProfileForm>,
     /// A picture being cropped (for the profile or a playlist cover).
     pub crop: Option<crate::ui::crop::CropJob>,
-    /// The first-launch intro, or "Welcome back", while it shows.
+    /// The first-launch intro, while it shows.
     pub intro: Option<crate::ui::intro::Intro>,
     /// Artist pages that are a small copy of another (Deezer lists some artists twice):
     /// copy's Deezer id → main page's. Opening the copy opens the main page.
@@ -1359,6 +1396,7 @@ impl App {
             resume_at: saved.last_track.as_ref().filter(|_| saved.last_position > 5.0).map(|t| (t.id.clone(), saved.last_position)),
             saved,
             route: Route::Home,
+            play_when_ready: None,
             back: vec![],
             forward: vec![],
             cache: HashMap::new(),
@@ -1512,7 +1550,7 @@ impl App {
             .liked
             .iter()
             .chain(&app.saved.recent)
-            .chain(app.saved.playlists.iter().flat_map(|p| &p.tracks))
+            .chain(app.saved.playlists.iter().flat_map(|p| p.tracks.iter()))
             .chain(&app.queue)
             .filter(|t| crate::fixes::is_clip(t))
             .map(|t| t.id.clone())
@@ -1538,15 +1576,7 @@ impl App {
         } else {
             app.saved.setup_done = true;
         }
-        // The intro every time Pulse opens, followed by "Welcome back" after the first time.
-        if app.setup.is_none() {
-            let name = match crate::account::session() {
-                Some(s) => format!("@{}", s.username),
-                None => app.saved.profile.name.trim().to_string(),
-            };
-            // Every mode plays it, "Reduce motion" too.
-            app.intro = Some(crate::ui::intro::Intro::for_launch(!app.saved.intro_seen, name));
-        }
+        // Returning listeners go straight to their library. Setup owns the first-run intro.
         // The first time Pulse opens (and once after updating): offer an account. The local
         // profile window comes after, if you choose "Not now".
         if app.setup.is_some() {
@@ -1579,8 +1609,20 @@ impl App {
                 "queue" => Route::Queue,
                 "settings" => Route::Settings,
                 "liked-albums" => Route::LikedAlbums,
+                "liked-playlists" => Route::LikedPlaylists,
+                "following" => Route::FollowedArtists,
+                "profile" => Route::Profile,
+                "diagnostics" => Route::Diagnostics,
+                "charts" => Route::Charts,
+                "lyrics" => Route::Lyrics,
+                "local-files" => Route::LocalFiles,
+                p if p.starts_with("album:") => Route::Album(p[6..].to_string()),
+                "setup" => {
+                    app.setup = Some(crate::ui::setup::Setup::new());
+                    Route::Home
+                }
                 "intro" | "welcome" => {
-                    app.intro = Some(crate::ui::intro::Intro::for_launch(page == "intro", "@mercy".into()));
+                    app.intro = Some(crate::ui::intro::Intro::default());
                     Route::Home
                 }
                 "pick-artists" => {
@@ -1632,12 +1674,7 @@ impl App {
         let from = self.queue_pos.saturating_sub(500);
         self.saved.last_queue = self.queue.iter().skip(from).take(3000).cloned().collect();
         self.saved.last_queue_pos = self.queue_pos - from;
-        self.saved.last_position = match &self.resume_at {
-            // Not started again since the restart: keep the old spot.
-            Some((_, secs)) if self.needs_load => *secs,
-            _ if self.needs_load => 0.0,
-            _ => self.audio.position().as_secs_f32(),
-        };
+        self.saved.last_position = self.playhead_seconds();
         self.trim_saved();
         // Once a day, a backup of your library (in the background: it's a file write).
         let day = crate::crash::now() / 86_400;
@@ -1696,6 +1733,7 @@ impl App {
     /// Starts the page just opened (by a link, Back or Forward) as itself: its own remembered
     /// sort, no search or filter left over from the page before, and nothing selected.
     fn enter_page(&mut self) {
+        self.play_when_ready = None;
         self.list_view = ListView { sort: self.remembered_sort().map_or(SortBy::Custom, |s| *s), ..Default::default() };
         // Liked Songs, Recently Played, Local Files and the playlists are all one table as
         // far as the selection is concerned, so the anchor has to go with the rows. Left
@@ -2313,6 +2351,7 @@ impl App {
     /// this list (shuffled within it when shuffle is on); nothing from the list that was
     /// playing before stays in it.
     pub fn play_list(&mut self, tracks: &[Track], index: usize, ctx: &egui::Context) {
+        self.play_when_ready = None;
         if tracks.is_empty() {
             return;
         }
@@ -2321,10 +2360,7 @@ impl App {
         match play_action(playing, self.queue_from.as_ref(), &self.route, &tracks[index].id) {
             // Clicking the song that's already playing, in the list it's playing from,
             // just pauses/resumes it.
-            PlayAction::Toggle => {
-                self.toggle_play(ctx);
-                return;
-            }
+            PlayAction::Toggle => self.toggle_play(ctx),
             PlayAction::NewQueue { restart } => {
                 let (queue, pos, unshuffled) = build_queue(tracks, index, self.saved.shuffle, &mut rand::rng());
                 self.queue = queue;
@@ -2340,17 +2376,18 @@ impl App {
                 if restart {
                     self.start_current(ctx);
                 } else {
-                    // The same song, now playing from this list: it carries on, and the next
-                    // song (gapless) and the songs loaded ahead come from this list.
+                    // Starting the same song in another list keeps its position.
+                    if self.audio.is_paused() { self.audio.play(); }
                     self.told_next = None;
                 }
             }
         }
     }
 
-    /// Is the song playing from this list (the page you're on)? For the Play buttons.
-    pub fn playing_from_here(&self, tracks: &[Track]) -> bool {
-        self.is_playing() && self.queue_from.as_ref() == Some(&self.route) && self.current.as_ref().is_some_and(|c| tracks.iter().any(|t| t.id == c.id))
+    /// A paused song still belongs to its source list. Pressing the page's
+    /// transport should continue it, unless filtering has hidden that song.
+    pub fn current_from_here(&self, tracks: &[Track]) -> bool {
+        self.queue_from.as_ref() == Some(&self.route) && self.current.as_ref().is_some_and(|c| tracks.iter().any(|t| t.id == c.id))
     }
 
     fn start_current(&mut self, ctx: &egui::Context) {
@@ -2410,6 +2447,7 @@ impl App {
     }
 
     pub fn toggle_play(&mut self, ctx: &egui::Context) {
+        self.play_when_ready = None;
         if self.current.is_none() {
             return;
         }
@@ -2499,29 +2537,42 @@ impl App {
         }
     }
 
+    /// The player, mini player, lyrics and saved state share one playhead.
+    /// A restored song is initially paused and has no audio stream yet.
+    pub fn playhead_seconds(&self) -> f32 {
+        if self.needs_load {
+            self.resume_at.as_ref()
+                .filter(|(id, _)| self.current.as_ref().is_some_and(|song| song.id == *id))
+                .map_or(0.0, |(_, secs)| *secs)
+        } else {
+            self.audio.position().as_secs_f32()
+        }
+    }
+
     pub fn seek_fraction(&mut self, frac: f32) {
-        if self.current.is_some() {
+        if let Some(song) = &self.current {
+            let secs = self.current_length() as f32 * frac.clamp(0.0, 1.0);
             if self.needs_load {
-                return;
+                self.resume_at = Some((song.id.clone(), secs));
+            } else {
+                self.audio.seek(Duration::from_secs_f32(secs));
             }
-            self.audio.seek(Duration::from_secs_f32(self.current_length() as f32 * frac));
         }
     }
 
     pub fn set_volume(&mut self, v: f32) {
-        self.saved.volume = v.clamp(0.0, 1.0);
-        self.muted_volume = None;
-        self.audio.set_volume(self.saved.volume);
+        let v = v.clamp(0.0, 1.0);
+        if v == 0.0 && self.saved.volume > 0.0 {
+            self.muted_volume = Some(self.saved.volume);
+        } else if v > 0.0 {
+            self.muted_volume = None;
+        }
+        self.saved.volume = v;
+        self.audio.set_volume(v);
     }
 
     pub fn toggle_mute(&mut self) {
-        if let Some(v) = self.muted_volume.take() {
-            self.saved.volume = v;
-        } else {
-            self.muted_volume = Some(self.saved.volume.max(0.05));
-            self.saved.volume = 0.0;
-        }
-        self.audio.set_volume(self.saved.volume);
+        self.set_volume(volume_toggle(self.saved.volume, self.muted_volume));
     }
 
     pub fn toggle_shuffle(&mut self) {
@@ -2889,7 +2940,7 @@ impl App {
 
     pub fn remove_from_playlist(&mut self, i: usize, id: &str) {
         if let Some(p) = self.saved.playlists.get_mut(i) {
-            p.tracks.retain(|t| t.id != id);
+            p.tracks_mut().retain(|t| t.id != id);
             p.added.remove(id);
         }
         // Playing from this playlist: the song leaves what's still to come too (the one
@@ -2959,7 +3010,7 @@ impl App {
     /// Changes every copy of song `id`: playlists, likes, history, queue and loaded pages.
     fn update_track(&mut self, id: &str, mut f: impl FnMut(&mut Track)) {
         self.liked_snapshot.invalidate();
-        let lists = self.saved.playlists.iter_mut().flat_map(|p| p.tracks.iter_mut());
+        let lists = self.saved.playlists.iter_mut().flat_map(|p| p.tracks_mut().iter_mut());
         let others = self.saved.liked.iter_mut().chain(self.saved.recent.iter_mut()).chain(self.queue.iter_mut()).chain(self.current.iter_mut());
         for t in lists.chain(others).filter(|t| t.id == id) {
             f(t);
@@ -3236,7 +3287,7 @@ impl App {
                 let total = imp.tracks.len();
                 let tracks: Vec<Track> = imp.tracks.into_iter().map(|(t, _)| t).collect();
                 let added = added_in_order(&tracks, now);
-                self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks, cover: None, added, ..Default::default() });
+                self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: Arc::new(tracks), cover: None, added, ..Default::default() });
                 let i = self.saved.playlists.len() - 1;
                 if !imp.review.is_empty() {
                     self.import_review = Some(ImportReview { playlist: i, rows: imp.review.into_iter().map(|r| (r, ReviewPick::Keep)).collect() });
@@ -3276,7 +3327,7 @@ impl App {
                         remove.push(i);
                         continue;
                     }
-                    let old = std::mem::replace(&mut p.tracks[i], new.clone());
+                    let old = std::mem::replace(&mut p.tracks_mut()[i], new.clone());
                     if let Some(when) = p.added.remove(&old.id) {
                         p.added.insert(new.id.clone(), when);
                     }
@@ -3287,7 +3338,7 @@ impl App {
         remove.sort_unstable();
         remove.dedup();
         for i in remove.iter().rev() {
-            let t = p.tracks.remove(*i);
+            let t = p.tracks_mut().remove(*i);
             p.added.remove(&t.id);
         }
         self.save_now = true;
@@ -3416,7 +3467,7 @@ impl App {
         let mut seen = HashSet::new();
         let tracks: Vec<Track> = first.into_iter().filter(|t| seen.insert(t.id.clone())).collect();
         let added = added_in_order(&tracks, now_unix());
-        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks, cover: None, added, ..Default::default() });
+        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: Arc::new(tracks), cover: None, added, ..Default::default() });
         self.toast(&format!("Created “{name}”"), ctx);
         self.navigate(Route::Local(self.saved.playlists.len() - 1), ctx);
     }
@@ -3616,7 +3667,7 @@ impl App {
             return;
         }
         self.synced_at = now;
-        let changed: Vec<(String, String, Vec<Track>, u64)> = self
+        let changed: Vec<_> = self
             .saved
             .playlists
             .iter()
@@ -3663,7 +3714,7 @@ impl App {
             n += 1;
         }
         let added = added_in_order(&p.tracks, now);
-        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: p.tracks.clone(), cover: None, added, ..Default::default() });
+        self.saved.playlists.push(LocalPlaylist { name: name.clone(), tracks: Arc::new(p.tracks.clone()), cover: None, added, ..Default::default() });
         self.save_now = true;
         self.toast(&format!("{} “{name}”", crate::i18n::tr("Saved a copy:")), ctx);
     }
@@ -3783,7 +3834,7 @@ impl App {
                 self.saved.artist_ids.insert(name.clone(), id.clone());
                 self.liked_snapshot.invalidate();
                 // Every saved song by them links straight to the page from now on.
-                let lists = self.saved.playlists.iter_mut().flat_map(|p| p.tracks.iter_mut());
+                let lists = self.saved.playlists.iter_mut().flat_map(|p| p.tracks_mut().iter_mut());
                 let others = self.saved.liked.iter_mut().chain(self.saved.recent.iter_mut()).chain(self.queue.iter_mut()).chain(self.current.iter_mut());
                 for t in lists.chain(others) {
                     if t.artist.name == name && !deezer::is_deezer_id(&t.artist.id) {
@@ -4098,7 +4149,7 @@ impl App {
         for t in &self.saved.liked {
             avoid.like(&t.artist.name, 1);
         }
-        for t in self.saved.playlists.iter().flat_map(|p| &p.tracks) {
+        for t in self.saved.playlists.iter().flat_map(|p| p.tracks.iter()) {
             avoid.like(&t.artist.name, 1);
         }
         for a in &self.saved.followed_artists {
@@ -4264,7 +4315,7 @@ impl App {
                     format!("Already in “{}”", p.name)
                 } else {
                     p.added.insert(t.id.clone(), now_unix());
-                    p.tracks.push(t);
+                    p.tracks_mut().push(t);
                     format!("Added to “{}”", p.name)
                 };
                 self.toast(&msg, ctx);
@@ -4458,6 +4509,15 @@ impl App {
                         self.play_list(list, i, ctx);
                     }
                 }
+                TrackEvent::PlaySelection(tracks) => {
+                    if !tracks.is_empty() {
+                        // A selection is a new queue even when it starts at the current song.
+                        self.queue_from = None;
+                        self.play_list(&tracks, 0, ctx);
+                        self.selection.1.clear();
+                        self.selection.2 = None;
+                    }
+                }
                 TrackEvent::PlayNext(t) => {
                     // Yours now, even if autoplay once picked it.
                     self.autoplay_ids.remove(&t.id);
@@ -4494,7 +4554,7 @@ impl App {
                             self.toast(&msg, ctx);
                         } else {
                             p.added.insert(t.id.clone(), now_unix());
-                            p.tracks.push(t);
+                            p.tracks_mut().push(t);
                             let msg = format!("Added to “{}”", p.name);
                             self.toast(&msg, ctx);
                         }
@@ -4540,7 +4600,7 @@ impl App {
                 TrackEvent::SelectAll { list, len } => {
                     self.selection = (list, (0..len).collect(), Some(0));
                 }
-                TrackEvent::ClearSelection => self.selection.1.clear(),
+                TrackEvent::ClearSelection => self.selection = Default::default(),
                 TrackEvent::Warm(t) => self.warm_link(t),
                 TrackEvent::Preview(t) => {
                     let route = match t.album.as_ref().filter(|a| deezer::is_deezer_id(&a.id)) {
@@ -4558,7 +4618,7 @@ impl App {
                         && let Some(p) = self.saved.playlists.get_mut(pi)
                         && i < p.tracks.len()
                     {
-                        p.tracks.remove(i);
+                        p.tracks_mut().remove(i);
                     }
                 }
                 TrackEvent::MoveInQueue(i, by) => {
@@ -4923,12 +4983,12 @@ mod share_tests {
         let added = added_in_order(&list, 1000);
         assert_eq!(ids(apply_view(&list, &view, Some(&added), &HashMap::new())), ["c", "b", "a"]);
         // An old playlist where every song has the same time gets fixed on load.
-        let mut p = LocalPlaylist { tracks: list.clone(), added: list.iter().map(|t| (t.id.clone(), 500)).collect(), ..Default::default() };
+        let mut p = LocalPlaylist { tracks: Arc::new(list.clone()), added: list.iter().map(|t| (t.id.clone(), 500)).collect(), ..Default::default() };
         p.spread_tied_added();
         assert_eq!(ids(apply_view(&list, &view, Some(&p.added), &HashMap::new())), ["c", "b", "a"]);
         assert_eq!(p.added["c"], 500);
         // Real, different times are left alone.
-        let mut q = LocalPlaylist { tracks: list.clone(), added: HashMap::from([("a".into(), 9), ("b".into(), 1), ("c".into(), 5)]), ..Default::default() };
+        let mut q = LocalPlaylist { tracks: Arc::new(list.clone()), added: HashMap::from([("a".into(), 9), ("b".into(), 1), ("c".into(), 5)]), ..Default::default() };
         q.spread_tied_added();
         assert_eq!(q.added["a"], 9);
     }

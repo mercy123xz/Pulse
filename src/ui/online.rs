@@ -6,7 +6,7 @@ use crate::app::{AccountDialog, AccountDone, AccountMode, App, Page, Route};
 use crate::i18n::tr;
 use crate::theme::*;
 use crate::widgets::*;
-use egui::{Align, Color32, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke, Ui, vec2};
+use egui::{Align, CornerRadius, Frame, Key, Layout, Margin, RichText, Stroke, Ui, vec2};
 use egui_phosphor::regular as icon;
 
 /// "Mar 2026": when someone joined.
@@ -25,7 +25,6 @@ fn month_year(unix: u64) -> String {
     format!("{} {y}", tr(M[(m - 1) as usize]))
 }
 
-/// A labelled text box with an outline, like the import window's.
 /// English writes the month first (4/25/2010); the other languages the day first.
 pub fn month_first() -> bool {
     crate::i18n::language() == crate::settings::Language::English
@@ -35,21 +34,21 @@ pub fn birthday_hint() -> &'static str {
     if month_first() { "MM/DD/YYYY" } else { tr("DD/MM/YYYY") }
 }
 
-fn field(ui: &mut Ui, label: &str, text: &mut String, password: bool, id: &str, hint: &str) -> egui::Response {
-    ui.label(RichText::new(tr(label)).font(semi(12.5)).color(pal().text_muted));
+pub(super) fn field(ui: &mut Ui, label: &str, text: &mut String, password: bool, id: &str, hint: &str) -> egui::Response {
+    ui.label(RichText::new(tr(label)).font(med(13.0)).color(pal().text));
     ui.add_space(6.0);
     let fid = egui::Id::new(("account_field", id));
     let focused = ui.memory(|m| m.has_focus(fid));
     let r = Frame::new()
         .fill(pal().bg)
-        .stroke(Stroke::new(if focused { 1.5 } else { 1.0 }, if focused { pal().accent } else { pal().border }))
-        .corner_radius(CornerRadius::same(10))
+        .stroke(Stroke::new(if focused { 1.5 } else { 1.0 }, if focused { pal().accent_soft } else { control_edge() }))
+        .corner_radius(r_sm())
         .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.add(egui::TextEdit::singleline(text).id(fid).password(password).frame(egui::Frame::NONE).hint_text(tr(hint)).desired_width(f32::INFINITY))
         })
         .inner;
-    ui.add_space(14.0);
+    ui.add_space(12.0);
     r
 }
 
@@ -67,171 +66,179 @@ pub fn account_dialog(app: &mut App, ctx: &egui::Context) {
     let discord_wait = d.discord_wait;
     let has_pw = account::session().is_none_or(|s| s.has_password);
     let modal = egui::Modal::new(egui::Id::new("account")).frame(dialog_frame()).show(ctx, |ui| {
-        ui.set_width(420.0);
+        let width = if mode == AccountMode::SignUp { 504.0 } else { 456.0 };
+        ui.set_width(width);
+        ui.set_max_height(ctx.content_rect().height() - 80.0);
         ui.spacing_mut().item_spacing.y = 0.0;
-        if welcome {
-            // The Pulse mark above the welcome.
-            let (r, _) = ui.allocate_exact_size(vec2(44.0, 44.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, CornerRadius::same(12), pal().accent);
-            crate::theme::paint_icon(ui.painter(), r.center(), icon::WAVEFORM, regular(24.0), Color32::WHITE);
-            ui.add_space(14.0);
-        }
-        let (title, body) = match mode {
-            AccountMode::SignUp if welcome => {
-                ("Welcome to Pulse", "Create a free account to share playlists and have a profile. It's optional: your music and library work without one.")
-            }
-            AccountMode::SignIn => ("Sign in to Pulse", "Welcome back."),
-            AccountMode::SignUp => ("Create a Pulse account", "Share playlists and have a public profile. Your library stays on this computer."),
-            AccountMode::Password if !has_pw => ("Add a password", "So you can also sign in with your username or email, here and on the website."),
-            AccountMode::Password => ("Change password", "You'll stay signed in here and be signed out everywhere else."),
-            AccountMode::DiscordNew => ("Almost there", "Pick a username and a password to finish. Then you can sign in with Discord or with your password. Pulse accounts are for people 13 and older: your birthday is only checked, never saved."),
-            AccountMode::DiscordOff => ("Disconnect Discord", "You'll sign in with your username and password instead."),
-            AccountMode::Delete => (
-                "Delete your account",
-                "This deletes your account, your public profile and every playlist you made public. Your library on this computer stays. This can't be undone.",
-            ),
-            AccountMode::Bio => ("Edit your public profile", "A few words about you. Anyone can see this."),
-            AccountMode::Forgot => ("Forgot your password?", "Enter your username or email. We'll email you a 6-digit code to choose a new password."),
-            AccountMode::Reset => (
-                "Choose a new password",
-                "Enter the code from the email and a new password. Not in your inbox? Check your spam folder. You'll be signed out on your other computers.",
-            ),
-            AccountMode::Email if required => {
-                ("Add your email", "Your account needs an email address, so you can get back in if you forget your password. It's never shown to anyone.")
-            }
-            AccountMode::Email => ("Change your email", "Password reset codes go to this address. It's never shown to anyone."),
-        };
-        ui.label(RichText::new(tr(title)).font(heavy(22.0)).color(pal().text));
-        ui.add_space(8.0);
-        ui.label(RichText::new(tr(body)).font(regular(13.5)).color(pal().text_muted));
-        ui.add_space(20.0);
-        if let Some(note) = &d.note {
-            Frame::new().fill(pal().accent.gamma_multiply(0.16)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(tr(note)).font(regular(12.5)).color(pal().text));
-            });
-            ui.add_space(14.0);
-        }
-        if matches!(mode, AccountMode::SignIn | AccountMode::SignUp) {
-            if discord_wait {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new(tr("Finish signing in with Discord in your browser, then come back here.")).font(regular(12.5)).color(pal().text_muted));
-                });
-            } else if ui.add_enabled_ui(!busy, |ui| icon_pill(ui, egui_phosphor::fill::DISCORD_LOGO, "Continue with Discord")).inner.clicked() {
-                app_discord = true;
-            }
-            ui.add_space(14.0);
-            ui.label(RichText::new(tr("or")).font(regular(12.0)).color(pal().text_faint));
-            ui.add_space(14.0);
-        }
-        if matches!(mode, AccountMode::SignIn | AccountMode::SignUp | AccountMode::Forgot | AccountMode::DiscordNew) {
-            let (label, hint) = match mode {
-                AccountMode::SignUp | AccountMode::DiscordNew => ("Username", "3–20 letters, numbers, _ or ."),
-                _ => ("Username or email", ""),
+        let max_h = ctx.content_rect().height() - 164.0;
+        egui::ScrollArea::vertical().id_salt(("account_fields", mode as u8)).max_height(max_h).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let (title, body) = match mode {
+                AccountMode::SignUp if welcome => {
+                    ("Welcome to Pulse", "Create a free account to share playlists and have a profile. It's optional: your music and library work without one.")
+                }
+                AccountMode::SignIn => ("Sign in to Pulse", ""),
+                AccountMode::SignUp => ("Create a Pulse account", "Share playlists and have a public profile. Your library stays on this computer."),
+                AccountMode::Password if !has_pw => ("Add a password", "So you can also sign in with your username or email, here and on the website."),
+                AccountMode::Password => ("Change password", "You'll stay signed in here and be signed out everywhere else."),
+                AccountMode::DiscordNew => ("Almost there", "Pick a username and a password to finish. Then you can sign in with Discord or with your password. Pulse accounts are for people 13 and older: your birthday is only checked, never saved."),
+                AccountMode::DiscordOff => ("Disconnect Discord", "You'll sign in with your username and password instead."),
+                AccountMode::Delete => (
+                    "Delete your account",
+                    "This deletes your account, your public profile and every playlist you made public. Your library on this computer stays. This can't be undone.",
+                ),
+                AccountMode::Bio => ("Edit your public profile", "A few words about you. Anyone can see this."),
+                AccountMode::Forgot => ("Forgot your password?", "Enter your username or email. We'll email you a 6-digit code to choose a new password."),
+                AccountMode::Reset => (
+                    "Choose a new password",
+                    "Enter the code from the email and a new password. Not in your inbox? Check your spam folder. You'll be signed out on your other computers.",
+                ),
+                AccountMode::Email if required => {
+                    ("Add your email", "Your account needs an email address, so you can get back in if you forget your password. It's never shown to anyone.")
+                }
+                AccountMode::Email => ("Change your email", "Password reset codes go to this address. It's never shown to anyone."),
             };
-            let r = field(ui, label, &mut d.username, false, "user", hint);
-            if d.username.is_empty() && !r.has_focus() && !busy {
-                r.request_focus();
+            ui.label(RichText::new(tr(title)).font(heavy(metrics::HEADING)).color(pal().text));
+            if !body.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new(tr(body)).font(regular(metrics::BODY)).color(pal().text_muted));
             }
-            if mode == AccountMode::Forgot {
-                submit |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.add_space(metrics::GAP);
+            if let Some(note) = &d.note {
+                Frame::new().fill(pal().accent.gamma_multiply(0.16)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(tr(note)).font(regular(12.5)).color(pal().text));
+                });
+                ui.add_space(14.0);
             }
-        }
-        let enter = |ui: &Ui, r: &egui::Response| r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        match mode {
-            AccountMode::SignIn => {
-                let r = field(ui, "Password", &mut d.password, true, "pass", "");
-                submit |= enter(ui, &r);
-                ui.add_space(-8.0);
+            if matches!(mode, AccountMode::SignIn | AccountMode::SignUp) {
+                if discord_wait {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(tr("Finish signing in with Discord in your browser, then come back here.")).font(regular(12.5)).color(pal().text_muted));
+                    });
+                } else if ui.add_enabled_ui(!busy, |ui| icon_pill(ui, egui_phosphor::fill::DISCORD_LOGO, "Continue with Discord")).inner.clicked() {
+                    app_discord = true;
+                }
+                ui.add_space(metrics::GAP);
+            }
+            if matches!(mode, AccountMode::SignIn | AccountMode::SignUp | AccountMode::Forgot | AccountMode::DiscordNew) {
+                let (label, hint) = match mode {
+                    AccountMode::SignUp | AccountMode::DiscordNew => ("Username", "3–20 letters, numbers, _ or ."),
+                    _ => ("Username or email", ""),
+                };
+                let r = if mode == AccountMode::SignUp {
+                    ui.columns(2, |cols| {
+                        let name = field(&mut cols[0], label, &mut d.username, false, "user", hint);
+                        field(&mut cols[1], "Birthday", &mut d.birthday, false, "birthday", birthday_hint());
+                        name
+                    })
+                } else {
+                    field(ui, label, &mut d.username, false, "user", hint)
+                };
+                if d.username.is_empty() && ui.memory(|m| m.focused().is_none()) && !busy {
+                    r.request_focus();
+                }
+                if mode == AccountMode::Forgot {
+                    submit |= r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                }
+            }
+            let enter = |ui: &Ui, r: &egui::Response| r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            match mode {
+                AccountMode::SignIn => {
+                    let r = field(ui, "Password", &mut d.password, true, "pass", "");
+                    submit |= enter(ui, &r);
+                    ui.add_space(-8.0);
+                    if ui
+                        .add(egui::Label::new(RichText::new(tr("Forgot password?")).font(med(12.5)).color(pal().accent_soft)).sense(egui::Sense::click()))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        d.mode = AccountMode::Forgot;
+                        d.error = None;
+                        d.password.clear();
+                    }
+                    ui.add_space(14.0);
+                }
+                AccountMode::SignUp => {
+                    field(ui, "Email", &mut d.email, false, "email", "Only for resetting your password. Never shown.");
+                    ui.columns(2, |cols| {
+                        field(&mut cols[0], "Password", &mut d.password, true, "pass", "At least 8 characters");
+                        let r = field(&mut cols[1], "Password again", &mut d.password2, true, "pass2", "");
+                        submit |= enter(&cols[1], &r);
+                    });
+                }
+                AccountMode::Password => {
+                    if has_pw {
+                        field(ui, "Current password", &mut d.password, true, "old", "");
+                    }
+                    let r = field(ui, "New password", &mut d.password2, true, "new", "At least 8 characters");
+                    submit |= enter(ui, &r);
+                }
+                AccountMode::Delete if !has_pw => {
+                    let r = field(ui, "Your username", &mut d.password, false, "del", "Type it to make sure it's you");
+                    submit |= enter(ui, &r);
+                }
+                AccountMode::Delete | AccountMode::DiscordOff => {
+                    let r = field(ui, "Your password", &mut d.password, true, "del", "To make sure it's you");
+                    submit |= enter(ui, &r);
+                }
+                AccountMode::DiscordNew => {
+                    field(ui, "Birthday", &mut d.birthday, false, "birthday", birthday_hint());
+                    if d.discord.as_ref().is_some_and(|n| n.needs_email) {
+                        field(ui, "Email", &mut d.email, false, "email", "Only for resetting your password. Never shown.");
+                    }
+                    field(ui, "Password", &mut d.password, true, "pass", "At least 8 characters");
+                    let r = field(ui, "Password again", &mut d.password2, true, "pass2", "");
+                    submit |= enter(ui, &r);
+                }
+                AccountMode::Bio => {
+                    d.bio = d.bio.chars().take(300).collect();
+                    field(ui, "About you", &mut d.bio, false, "bio", "Up to 300 characters");
+                }
+                AccountMode::Forgot => {}
+                AccountMode::Reset => {
+                    d.code = d.code.chars().filter(char::is_ascii_digit).take(6).collect();
+                    let r = field(ui, "Code", &mut d.code, false, "code", "6 digits");
+                    if d.code.is_empty() && ui.memory(|m| m.focused().is_none()) && !busy {
+                        r.request_focus();
+                    }
+                    field(ui, "New password", &mut d.password, true, "new", "At least 8 characters");
+                    let r = field(ui, "New password again", &mut d.password2, true, "new2", "");
+                    submit |= enter(ui, &r);
+                }
+                AccountMode::Email => {
+                    let r = field(ui, "Email", &mut d.email, false, "email", "you@example.com");
+                    if d.email.is_empty() && ui.memory(|m| m.focused().is_none()) && !busy {
+                        r.request_focus();
+                    }
+                    let r = field(ui, "Your password", &mut d.password, true, "pass", "To make sure it's you");
+                    submit |= enter(ui, &r);
+                }
+            }
+            if mode == AccountMode::SignUp {
+                ui.label(RichText::new(tr("Your username and the playlists you make public can be seen by anyone.")).font(regular(12.0)).color(pal().text_faint));
+                ui.add_space(4.0);
                 if ui
-                    .add(egui::Label::new(RichText::new(tr("Forgot password?")).font(med(12.5)).color(pal().accent_soft)).sense(egui::Sense::click()))
+                    .add(egui::Label::new(RichText::new(tr("Privacy Policy")).font(med(12.0)).color(pal().accent_soft)).sense(egui::Sense::click()))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
-                    d.mode = AccountMode::Forgot;
-                    d.error = None;
-                    d.password.clear();
+                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://listen2pulse.github.io/privacy/"));
                 }
                 ui.add_space(14.0);
             }
-            AccountMode::SignUp => {
-                field(ui, "Birthday", &mut d.birthday, false, "birthday", birthday_hint());
-                field(ui, "Email", &mut d.email, false, "email", "Only for resetting your password. Never shown.");
-                field(ui, "Password", &mut d.password, true, "pass", "At least 8 characters");
-                let r = field(ui, "Password again", &mut d.password2, true, "pass2", "");
-                submit |= enter(ui, &r);
+            if let Some(e) = &d.error {
+                Frame::new().fill(danger_color().gamma_multiply(0.08)).corner_radius(r_sm()).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(tr(e)).font(regular(12.5)).color(danger_color()));
+                });
+                ui.add_space(14.0);
             }
-            AccountMode::Password => {
-                if has_pw {
-                    field(ui, "Current password", &mut d.password, true, "old", "");
-                }
-                let r = field(ui, "New password", &mut d.password2, true, "new", "At least 8 characters");
-                submit |= enter(ui, &r);
-            }
-            AccountMode::Delete if !has_pw => {
-                let r = field(ui, "Your username", &mut d.password, false, "del", "Type it to make sure it's you");
-                submit |= enter(ui, &r);
-            }
-            AccountMode::Delete | AccountMode::DiscordOff => {
-                let r = field(ui, "Your password", &mut d.password, true, "del", "To make sure it's you");
-                submit |= enter(ui, &r);
-            }
-            AccountMode::DiscordNew => {
-                field(ui, "Birthday", &mut d.birthday, false, "birthday", birthday_hint());
-                if d.discord.as_ref().is_some_and(|n| n.needs_email) {
-                    field(ui, "Email", &mut d.email, false, "email", "Only for resetting your password. Never shown.");
-                }
-                field(ui, "Password", &mut d.password, true, "pass", "At least 8 characters");
-                let r = field(ui, "Password again", &mut d.password2, true, "pass2", "");
-                submit |= enter(ui, &r);
-            }
-            AccountMode::Bio => {
-                d.bio = d.bio.chars().take(300).collect();
-                field(ui, "About you", &mut d.bio, false, "bio", "Up to 300 characters");
-            }
-            AccountMode::Forgot => {}
-            AccountMode::Reset => {
-                d.code = d.code.chars().filter(char::is_ascii_digit).take(6).collect();
-                let r = field(ui, "Code", &mut d.code, false, "code", "6 digits");
-                if d.code.is_empty() && !r.has_focus() && !busy {
-                    r.request_focus();
-                }
-                field(ui, "New password", &mut d.password, true, "new", "At least 8 characters");
-                let r = field(ui, "New password again", &mut d.password2, true, "new2", "");
-                submit |= enter(ui, &r);
-            }
-            AccountMode::Email => {
-                let r = field(ui, "Email", &mut d.email, false, "email", "you@example.com");
-                if d.email.is_empty() && !r.has_focus() && !busy {
-                    r.request_focus();
-                }
-                let r = field(ui, "Your password", &mut d.password, true, "pass", "To make sure it's you");
-                submit |= enter(ui, &r);
-            }
-        }
-        if mode == AccountMode::SignUp {
-            ui.label(RichText::new(tr("Your username and the playlists you make public can be seen by anyone.")).font(regular(12.0)).color(pal().text_faint));
-            ui.add_space(4.0);
-            if ui
-                .add(egui::Label::new(RichText::new(tr("Privacy Policy")).font(med(12.0)).color(pal().accent_soft)).sense(egui::Sense::click()))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                ui.ctx().open_url(egui::OpenUrl::new_tab("https://listen2pulse.github.io/privacy/"));
-            }
-            ui.add_space(14.0);
-        }
-        if let Some(e) = &d.error {
-            Frame::new().fill(Color32::from_rgb(58, 21, 32)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 9)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(tr(e)).font(regular(12.5)).color(Color32::from_rgb(255, 180, 194)));
-            });
-            ui.add_space(14.0);
-        }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            // Switch between signing in and creating an account.
+        });
+        ui.add_space(8.0);
+        ui.vertical(|ui| {
+            // Translated account links get a full line above the action row.
             let other = match mode {
                 AccountMode::SignIn => Some(("New here? Create an account", AccountMode::SignUp)),
                 AccountMode::SignUp => Some(("Have an account? Sign in", AccountMode::SignIn)),
@@ -249,7 +256,8 @@ pub fn account_dialog(app: &mut App, ctx: &egui::Context) {
                 d.error = None;
                 d.note = None;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(12.0);
+            ui.allocate_ui_with_layout(vec2(width, metrics::CONTROL), Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 let label = match mode {
                     AccountMode::SignIn => "Sign in",
@@ -265,6 +273,8 @@ pub fn account_dialog(app: &mut App, ctx: &egui::Context) {
                 };
                 if busy {
                     ui.spinner();
+                } else if mode == AccountMode::Delete {
+                    submit |= super::danger_button(ui, label).clicked();
                 } else if dialog_button(ui, tr(label), true, true).clicked() {
                     submit = true;
                 }
@@ -378,52 +388,35 @@ fn submit_dialog(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// Under the header of your own playlist: make it public, or its link and "Make private".
-pub fn publish_row(app: &mut App, ui: &mut Ui, i: usize) {
-    if !account::available() {
-        return;
-    }
+/// Publishing is occasional work. Only calculate which songs can be shared
+/// while the playlist menu is open.
+pub fn publish_menu(app: &mut App, ui: &mut Ui, i: usize) {
+    if !account::available() { return; }
     let ctx = ui.ctx().clone();
     let Some(p) = app.saved.playlists.get(i) else { return };
-    let public = p.public_id.clone();
     let shareable = account::shareable(&p.tracks).len();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        match &public {
-            None => {
-                let ok = shareable > 0 && app.account_busy == 0;
-                if ui.add_enabled_ui(ok, |ui| ghost_button(ui, icon::GLOBE_HEMISPHERE_WEST, "Make public")).inner.clicked() {
-                    app.publish_playlist(i, &ctx);
-                }
-                if shareable == 0 && !app.saved.playlists[i].tracks.is_empty() {
-                    ui.label(RichText::new(tr("Songs from your computer can't be shared.")).font(regular(12.0)).color(pal().text_faint));
-                }
-            }
-            Some(id) => {
-                Frame::new().fill(pal().accent.gamma_multiply(0.18)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(10, 4)).show(
-                    ui,
-                    |ui| {
-                        ui.label(RichText::new(format!("{}  {}", icon::GLOBE_HEMISPHERE_WEST, tr("Public"))).font(semi(12.0)).color(pal().accent_soft));
-                    },
-                );
-                if ghost_button(ui, icon::LINK, "Copy link").clicked() {
-                    ctx.copy_text(account::playlist_link(id));
-                    app.toast(tr("Link copied"), &ctx);
-                }
-                if ghost_button(ui, icon::EYE, "View").clicked() {
-                    app.navigate(Route::Public(id.clone()), &ctx);
-                }
-                if ghost_button(ui, icon::LOCK_SIMPLE, "Make private").clicked() {
-                    app.unpublish_playlist(i, &ctx);
-                }
-                let local = app.saved.playlists[i].tracks.len() - shareable;
-                if local > 0 {
-                    ui.label(RichText::new(format!("{local} {}", tr("songs from your computer aren't shared"))).font(regular(12.0)).color(pal().text_faint));
-                }
-            }
+    let local = p.tracks.len() - shareable;
+    if let Some(id) = p.public_id.clone() {
+        if menu_item(ui, icon::LINK, "Copy link") {
+            ctx.copy_text(account::playlist_link(&id));
+            app.toast(tr("Link copied"), &ctx);
         }
-    });
-    ui.add_space(6.0);
+        if menu_item(ui, icon::EYE, "View") { app.navigate(Route::Public(id), &ctx); }
+        if ui.add_enabled_ui(app.account_busy == 0, |ui| menu_item(ui, icon::LOCK_SIMPLE, "Make private")).inner {
+            app.unpublish_playlist(i, &ctx);
+        }
+        if local > 0 {
+            menu_header(ui, &format!("{local} {}", tr("songs from your computer aren't shared")));
+        }
+    } else {
+        let ok = shareable > 0 && app.account_busy == 0;
+        if ui.add_enabled_ui(ok, |ui| menu_item(ui, icon::GLOBE_HEMISPHERE_WEST, "Make public")).inner {
+            app.publish_playlist(i, &ctx);
+        }
+        if shareable == 0 && local > 0 {
+            menu_header(ui, "Songs from your computer can't be shared.");
+        }
+    }
 }
 
 /// A playlist someone made public.
@@ -455,6 +448,7 @@ pub fn public_page(app: &mut App, ui: &mut Ui) {
             ui.add_space(8.0);
         }
         let mine = account::session().is_some_and(|s| s.username == p.username);
+        super::autoplay_page(app, &ctx, &p.tracks);
         ui.horizontal(|ui| {
             action_row(app, ui, &p.tracks);
             let info = p.info();
@@ -618,7 +612,7 @@ pub fn account_settings(app: &mut App, ui: &mut Ui, row: Row) {
                 }
             });
             row(ui, tr("Delete account"), tr("Deletes your account and everything you made public. Your library on this computer stays."), &mut |ui| {
-                if ui.button(RichText::new(tr("Delete account")).color(Color32::from_rgb(255, 140, 160))).clicked() {
+                if ui.button(RichText::new(tr("Delete account")).color(danger_color())).clicked() {
                     app.account_dialog = Some(AccountDialog::new(AccountMode::Delete));
                 }
             });

@@ -1,9 +1,9 @@
 name = "Lunar"
 author = "Pulse"
-description = "Deep night colors, an icon sidebar, full-width artist photos and a floating main panel."
+description = "Deep navy, full-width artist photos and a floating main panel."
 
 [layout]
 sidebar = "icons"
 hero = "fullbleed"
 inset = true
-backdrop = true
+backdrop = false

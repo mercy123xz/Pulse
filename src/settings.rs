@@ -173,6 +173,10 @@ pub struct Settings {
     /// Gaming Mode / Ultra-low resource, and the extras you kept on in them.
     pub perf_mode: crate::perf::Mode,
     pub perf_keep: Vec<String>,
+    /// Use the original horizontal controls and navigation instead of the side player.
+    pub bottom_player: bool,
+    /// Keep more room for playlists by folding the side player's large cover.
+    pub compact_cover: bool,
     /// The mini player: open, where it was put, and whether it stays on top.
     pub mini_open: bool,
     pub mini_pos: Option<[f32; 2]>,
@@ -223,6 +227,8 @@ impl Default for Settings {
             replay_cache_mb: 1000,
             perf_mode: crate::perf::Mode::Normal,
             perf_keep: vec![],
+            bottom_player: false,
+            compact_cover: false,
             mini_open: false,
             mini_pos: None,
             mini_on_top: true,

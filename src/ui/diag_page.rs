@@ -25,8 +25,8 @@ pub fn diagnostics_page(app: &mut App, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         let copy = egui::Button::new(RichText::new(format!("{}  {}", icon::COPY, tr("Copy report"))).font(med(13.0)).color(Color32::WHITE))
             .fill(pal().accent)
-            .corner_radius(17)
-            .min_size(egui::vec2(0.0, 34.0));
+            .corner_radius(control_radius())
+            .min_size(egui::vec2(0.0, metrics::CONTROL));
         if ui.add(copy).clicked() {
             ctx.copy_text(crate::diag::report(&app.diag));
             app.toast(tr("Report copied"), &ctx);
@@ -59,6 +59,9 @@ pub fn diagnostics_page(app: &mut App, ui: &mut Ui) {
     kv(ui, tr("Graphics"), &gpu);
     kv(ui, "yt-dlp", &ytdlp);
     kv(ui, "Deno", &deno);
+    if let Some(timing) = app.audio.timing() {
+        kv(ui, tr("Playback startup"), &timing);
+    }
 
     // ------------------------------------------------------------ Self-test
     heading(ui, tr("Self-test"));
